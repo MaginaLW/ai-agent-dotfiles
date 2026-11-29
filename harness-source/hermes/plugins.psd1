@@ -1,8 +1,8 @@
 @{
     SchemaVersion = 1
     # Read-only tracking manifest for non-bundled Hermes plugins.
-    # Leave Plugins empty to inspect live non-bundled plugins as untracked without
-    # committing machine-local plugins into the repository.
+    # Declared entries are compared against live non-bundled plugins across machines;
+    # undeclared machine-local plugins remain visible as untracked without entering the repo.
     #
     # Declared entry schema (hashtable items in Plugins):
     #   Name       = 'example-plugin'         # Required: lowercase plugin identifier
@@ -13,5 +13,16 @@
     #   Provenance = 'catalog'                # Optional: 'catalog', 'git', 'self-cloned', 'manual', or 'ANY'
     #   Version    = 'ANY'                    # Optional: expected manifest version or 'ANY'
     #   Revision   = 'ANY'                    # Optional: expected commit SHA (7-40 hex) or 'ANY'
-    Plugins       = @()
+    Plugins       = @(
+        @{
+            Name       = 'advanced-delegation'
+            Key        = 'advanced-delegation'
+            Kind       = 'standalone'
+            Source     = 'catalog:official'
+            Provenance = 'catalog'
+            Version    = 'ANY'
+            Revision   = 'ANY'
+            Enabled    = $true
+        }
+    )
 }

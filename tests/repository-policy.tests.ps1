@@ -296,6 +296,8 @@ Assert-TestCondition ($hermesPluginsData.Plugins -is [array]) 'hermes/plugins.ps
 . (Join-Path $RepoRoot 'scripts/hermes-plugins.ps1')
 $validatedHermesPlugins = Get-HermesPluginsManifest -RepoRoot $RepoRoot
 Assert-TestCondition ($validatedHermesPlugins.SchemaVersion -eq 1 -and ($validatedHermesPlugins.Plugins -is [array])) 'hermes/plugins.psd1 passes Get-HermesPluginsManifest schema validation'
+$advDelegationEntries = @($validatedHermesPlugins.Plugins | Where-Object { $_.Name -ceq 'advanced-delegation' })
+Assert-TestCondition ($advDelegationEntries.Count -eq 1 -and $advDelegationEntries[0].Enabled -eq $true -and $advDelegationEntries[0].Source -ceq 'catalog:official' -and $advDelegationEntries[0].Provenance -ceq 'catalog' -and $advDelegationEntries[0].Version -ceq 'ANY' -and $advDelegationEntries[0].Revision -ceq 'ANY') 'hermes/plugins.psd1 declares advanced-delegation with cross-machine catalog ANY policy'
 
 $pluginsData = Import-PowerShellDataFile -LiteralPath (Join-Path $RepoRoot 'harness-source/antigravity/plugins.psd1')
 Assert-TestCondition ($pluginsData.ContainsKey('ManagedPlugin') -and ($pluginsData.ManagedPlugin -is [hashtable])) 'plugins.psd1 declares ManagedPlugin hashtable'
