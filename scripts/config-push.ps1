@@ -51,6 +51,7 @@ param(
     [string] $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
     [string] $HomeRoot = $env:USERPROFILE,
     [string[]] $Platform = @('Codex'),
+    [string] $HermesProfile,
     [string] $BackupRoot = (Join-Path $env:USERPROFILE '.ai-agent-dotfiles-backups'),
     [switch] $SkipSecretScan,
     [switch] $SkipPathScan
@@ -65,6 +66,10 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $Platform = Resolve-ConfigPlatforms -Values $Platform
 $BackupRoot = Resolve-ConfigBackupRoot -RepoRoot $RepoRoot -BackupRoot $BackupRoot
+$hermesProfileExplicit = $PSBoundParameters.ContainsKey('HermesProfile')
+if ($hermesProfileExplicit) {
+    Assert-HermesProfileSelector -Profile $HermesProfile
+}
 
 function Find-MachinePrivatePaths {
     # Scan only the just-captured files (not the whole tree, which legitimately
@@ -120,17 +125,22 @@ function Restore-Plan {
 function Get-ConfigPushPlan {
     $plan = [System.Collections.Generic.List[object]]::new()
     foreach ($target in (Get-ConfigTargets -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -ItemKeys 'PushItems')) {
+        $targetHomeRoot = $target.HomeRoot
         if ($target.Name -ceq 'Hermes') {
-            $hermesState = Get-ConfigHermesRootState -HomeRoot $HomeRoot
+            $hermesState = Get-ConfigHermesRootState -HomeRoot $HomeRoot -HermesProfile $HermesProfile -ExplicitProfile:$hermesProfileExplicit
             if ($hermesState.Blocked) {
                 throw "Hermes config push blocked ($($hermesState.Reason))."
             }
             if (-not $hermesState.Installed) {
+                if (-not $hermesState.IsDefault) {
+                    throw "Hermes config push refused ($($hermesState.Reason)): profile '$($hermesState.Profile)' is not installed."
+                }
                 continue
             }
+            $targetHomeRoot = $hermesState.Path
         }
         foreach ($item in $target.Items) {
-            $homeItem = Join-Path $target.HomeRoot $item
+            $homeItem = Join-Path $targetHomeRoot $item
             $repoItem = Join-Path $target.RepoRoot $item
             Assert-PlainPathNoReparse -Path $homeItem -AllowMissing
             Assert-PlainPathNoReparse -Path $repoItem -AllowMissing

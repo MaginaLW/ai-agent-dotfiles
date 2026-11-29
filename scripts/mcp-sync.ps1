@@ -21,6 +21,7 @@ param(
     [string] $RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string] $HomeRoot = [Environment]::GetFolderPath('UserProfile'),
     [string[]] $Platform = @('Antigravity', 'Codex', 'Hermes'),
+    [string] $HermesProfile,
     [string[]] $Server = @(),
     [string] $BackupRoot = (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ai-agent-dotfiles-backups'),
     [string] $JsonPath,
@@ -34,6 +35,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
+. (Join-Path $PSScriptRoot 'hermes-common.ps1')
 . (Join-Path $PSScriptRoot 'config-common.ps1')
 
 function Assert-McpSafeValue {
@@ -1500,14 +1502,36 @@ function Skip-McpYamlSubtree {
 }
 
 function Read-McpHermesConfigState {
-    param([Parameter(Mandatory)] [string] $HomeRoot)
+    param(
+        [Parameter(Mandatory)] [string] $HomeRoot,
+        [AllowNull()] [AllowEmptyString()] [string] $HermesProfile,
+        [switch] $ExplicitProfile
+    )
 
-    $hermesDir = Join-Path $HomeRoot 'AppData\Local\hermes'
+    $isExplicit = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($HermesProfile))
+    $ctx = Resolve-HermesProfileContext -HomeRoot $HomeRoot -Profile $HermesProfile -ExplicitProfile:$isExplicit
+    $hermesDir = $ctx.ProfileRoot
     $configPath = Join-Path $hermesDir 'config.yaml'
+
+    $mappedReason = $ctx.Reason
+    if ($null -ne $mappedReason) {
+        $mappedReason = switch -Exact ($mappedReason) {
+            'hermes-data-dir-suffix-unsupported' { 'hermes-home-override-unsupported' }
+            'reparse-point-refused'              { 'reparse-point-blocked' }
+            'hermes-active-profile-reparse'      { 'reparse-point-blocked' }
+            'hermes-home-missing'                { 'hermes-not-installed' }
+            'hermes-home-not-directory'          { 'hermes-dir-not-directory' }
+            'hermes-non-default-active-profile'  { 'hermes-non-default-profile-unsupported' }
+            default                              { $mappedReason }
+        }
+    }
 
     $newBlockedState = {
         param([string] $Reason, [bool] $Exists = $false)
         return [pscustomobject]@{
+            Profile            = $ctx.Profile
+            IsDefault          = $ctx.IsDefault
+            RelativeRootLabel  = $ctx.RelativeRootLabel
             Dir                = $hermesDir
             Path               = $configPath
             Exists             = $Exists
@@ -1527,42 +1551,20 @@ function Read-McpHermesConfigState {
         }
     }
 
-    if (-not [string]::IsNullOrEmpty($env:HERMES_DATA_DIR_SUFFIX)) {
-        return (& $newBlockedState 'hermes-home-override-unsupported' $false)
+    if ($ctx.Blocked) {
+        return (& $newBlockedState $mappedReason $false)
     }
-    if (-not [string]::IsNullOrEmpty($env:HERMES_HOME)) {
-        $normOverride = $null
-        $normDefault = $null
-        try {
-            $normDefault = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($hermesDir))
-            $normOverride = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($env:HERMES_HOME))
-        }
-        catch {
-            $normOverride = $null
-        }
-        if ($null -eq $normOverride -or ($normOverride -ine $normDefault)) {
-            return (& $newBlockedState 'hermes-home-override-unsupported' $false)
-        }
-    }
-
-    try {
-        Assert-PlainPathNoReparse -Path $configPath -AllowMissing -MessagePrefix 'MCP target path cannot contain reparse points'
-    }
-    catch {
-        return (& $newBlockedState 'reparse-point-blocked' $false)
-    }
-
-    if (Test-Path -LiteralPath $hermesDir -PathType Leaf) {
-        return (& $newBlockedState 'hermes-dir-not-directory' $false)
-    }
-    if (-not (Test-Path -LiteralPath $hermesDir -PathType Container)) {
+    if (-not $ctx.Installed) {
         return [pscustomobject]@{
+            Profile            = $ctx.Profile
+            IsDefault          = $ctx.IsDefault
+            RelativeRootLabel  = $ctx.RelativeRootLabel
             Dir                = $hermesDir
             Path               = $configPath
             Exists             = $false
             Installed          = $false
             Valid              = $true
-            Reason             = 'hermes-not-installed'
+            Reason             = $mappedReason
             NewLine            = "`n"
             RawText            = ''
             Lines              = @()
@@ -1576,21 +1578,11 @@ function Read-McpHermesConfigState {
         }
     }
 
-    $activeProfilePath = Join-Path $hermesDir 'active_profile'
     try {
-        Assert-PlainPathNoReparse -Path $activeProfilePath -AllowMissing -MessagePrefix 'MCP target path cannot contain reparse points'
+        Assert-PlainPathNoReparse -Path $configPath -AllowMissing -MessagePrefix 'MCP target path cannot contain reparse points'
     }
     catch {
         return (& $newBlockedState 'reparse-point-blocked' $false)
-    }
-    if (Test-Path -LiteralPath $activeProfilePath -PathType Container) {
-        return (& $newBlockedState 'hermes-active-profile-invalid' $false)
-    }
-    if (Test-Path -LiteralPath $activeProfilePath -PathType Leaf) {
-        $profileName = ([IO.File]::ReadAllText($activeProfilePath)).Trim()
-        if (-not [string]::IsNullOrEmpty($profileName) -and $profileName -ine 'default') {
-            return (& $newBlockedState 'hermes-non-default-profile-unsupported' $false)
-        }
     }
 
     if (Test-Path -LiteralPath $configPath -PathType Container) {
@@ -1598,6 +1590,9 @@ function Read-McpHermesConfigState {
     }
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
         return [pscustomobject]@{
+            Profile            = $ctx.Profile
+            IsDefault          = $ctx.IsDefault
+            RelativeRootLabel  = $ctx.RelativeRootLabel
             Dir                = $hermesDir
             Path               = $configPath
             Exists             = $false
@@ -1622,6 +1617,9 @@ function Read-McpHermesConfigState {
     $lines = @(Split-McpYamlLines -RawText $raw)
     if ([string]::IsNullOrWhiteSpace($raw)) {
         return [pscustomobject]@{
+            Profile            = $ctx.Profile
+            IsDefault          = $ctx.IsDefault
+            RelativeRootLabel  = $ctx.RelativeRootLabel
             Dir                = $hermesDir
             Path               = $configPath
             Exists             = $true
@@ -1777,6 +1775,9 @@ function Read-McpHermesConfigState {
         }
 
         return [pscustomobject]@{
+            Profile            = $ctx.Profile
+            IsDefault          = $ctx.IsDefault
+            RelativeRootLabel  = $ctx.RelativeRootLabel
             Dir                = $hermesDir
             Path               = $configPath
             Exists             = $true
@@ -1985,14 +1986,17 @@ function Set-McpHermesYamlEntries {
     param(
         [Parameter(Mandatory)] [string] $HomeRoot,
         [Parameter(Mandatory)] [string] $Path,
-        [Parameter(Mandatory)] [object[]] $PlatformItems
+        [Parameter(Mandatory)] [object[]] $PlatformItems,
+        [AllowNull()] [AllowEmptyString()] [string] $HermesProfile,
+        [switch] $ExplicitProfile
     )
-    $state = Read-McpHermesConfigState -HomeRoot $HomeRoot
+    $isExplicit = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($HermesProfile))
+    $state = Read-McpHermesConfigState -HomeRoot $HomeRoot -HermesProfile $HermesProfile -ExplicitProfile:$isExplicit
     if (-not $state.Valid) {
         throw "Cannot update Hermes config.yaml ($($state.Reason))."
     }
     if (-not $state.Installed) {
-        throw 'Cannot update Hermes config.yaml (hermes-not-installed).'
+        throw "Cannot update Hermes config.yaml ($($state.Reason))."
     }
     Assert-PlainPathNoReparse -Path $Path -AllowMissing -MessagePrefix 'MCP target path cannot contain reparse points'
 
@@ -2097,8 +2101,14 @@ function Get-McpPlan {
         [Parameter(Mandatory)] [string] $RepoRoot,
         [Parameter(Mandatory)] [string] $HomeRoot,
         [string[]] $Platform = @('Antigravity', 'Codex', 'Hermes'),
-        [string[]] $Server = @()
+        [string[]] $Server = @(),
+        [AllowNull()] [AllowEmptyString()] [string] $HermesProfile,
+        [switch] $ExplicitProfile
     )
+    $isExplicitProfile = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($HermesProfile))
+    if ($isExplicitProfile) {
+        Assert-HermesProfileSelector -Profile $HermesProfile
+    }
     $resolvedPlatforms = Resolve-McpPlatforms -Values $Platform
     $registry = Read-McpServerRegistry -RepoRoot $RepoRoot
     $serverFilter = Resolve-McpServerFilter -Values $Server -DeclaredServers $registry.Servers
@@ -2114,7 +2124,7 @@ function Get-McpPlan {
 
     $agState = if ('Antigravity' -cin $resolvedPlatforms) { Read-McpJsonConfigState -Path $antigravityPath -ContainerPath @('mcpServers') } else { $null }
     $cxState = if ('Codex' -cin $resolvedPlatforms) { Get-McpCodexInventory -HomeRoot $HomeRoot } else { $null }
-    $hmState = if ('Hermes' -cin $resolvedPlatforms) { Read-McpHermesConfigState -HomeRoot $HomeRoot } else { $null }
+    $hmState = if ('Hermes' -cin $resolvedPlatforms) { Read-McpHermesConfigState -HomeRoot $HomeRoot -HermesProfile $HermesProfile -ExplicitProfile:$isExplicitProfile } else { $null }
 
     $managedNamesForPlatform = @{}
     foreach ($pName in $resolvedPlatforms) {
@@ -2238,7 +2248,7 @@ function Get-McpPlan {
                 }
                 else { 0 }
                 $expected = Get-McpExpectedHermesPayload -Server $srv
-                $targetLabel = "%LOCALAPPDATA%/hermes/config.yaml#mcp_servers.$($srv.Name)"
+                $targetLabel = "$($targetState.RelativeRootLabel)/config.yaml#mcp_servers.$($srv.Name)"
 
                 if (-not $targetState.Valid) {
                     $items.Add([ordered]@{
@@ -2257,6 +2267,7 @@ function Get-McpPlan {
                     continue
                 }
                 if (-not $targetState.Installed) {
+                    $notInstalledReason = if ($targetState.Reason) { $targetState.Reason } else { 'hermes-not-installed' }
                     $items.Add([ordered]@{
                         Platform       = 'Hermes'
                         Server         = $srv.Name
@@ -2264,7 +2275,7 @@ function Get-McpPlan {
                         TargetPath     = $targetState.Path
                         Action         = 'not-installed'
                         State          = 'not-installed'
-                        Reason         = 'hermes-not-installed'
+                        Reason         = $notInstalledReason
                         After          = $expected.Payload
                         Changes        = @()
                         UnmanagedCount = 0
@@ -2519,14 +2530,18 @@ function Get-McpPlan {
         $counts[$item.Action]++
     }
 
-    return [ordered]@{
+    $planReport = [ordered]@{
         SchemaVersion = 1
         RegistryPath  = $registry.Path
-        Platforms     = $resolvedPlatforms
+        Platforms     = @($resolvedPlatforms)
         Servers       = @($selectedServers | ForEach-Object { $_.Name })
         Summary       = $counts
         Items         = $items.ToArray()
     }
+    if ('Hermes' -cin $resolvedPlatforms) {
+        $planReport['HermesProfile'] = $hmState.Profile
+    }
+    return $planReport
 }
 
 function Set-McpJsonEntries {
@@ -2602,11 +2617,14 @@ function Invoke-McpDeploy {
         [string[]] $Platform = @('Antigravity', 'Codex', 'Hermes'),
         [string[]] $Server = @(),
         [Parameter(Mandatory)] [string] $BackupRoot,
+        [AllowNull()] [AllowEmptyString()] [string] $HermesProfile,
+        [switch] $ExplicitProfile,
         [switch] $DoApply,
         [switch] $SkipSecretScan,
         [switch] $Quiet
     )
-    $plan = Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server
+    $isExplicitProfile = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($HermesProfile))
+    $plan = Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server -HermesProfile $HermesProfile -ExplicitProfile:$isExplicitProfile
     if (-not $DoApply) {
         return $plan
     }
@@ -2624,8 +2642,15 @@ function Invoke-McpDeploy {
 
     $resolvedPlatforms = @($plan.Platforms)
     $notInstalledHermes = @($plan.Items | Where-Object { $_.Platform -ceq 'Hermes' -and $_.Action -ceq 'not-installed' })
-    if ($resolvedPlatforms.Count -eq 1 -and $resolvedPlatforms[0] -ceq 'Hermes' -and $notInstalledHermes.Count -gt 0) {
-        throw 'MCP deployment blocked (Hermes not installed at default home).'
+    if ($notInstalledHermes.Count -gt 0) {
+        $niReason = $notInstalledHermes[0].Reason
+        $targetHermesProfile = if ($plan.Contains('HermesProfile')) { [string]$plan['HermesProfile'] } else { 'default' }
+        if (($niReason -ceq 'hermes-profile-not-found') -or (-not [string]::Equals($targetHermesProfile, 'default', [System.StringComparison]::Ordinal))) {
+            throw "MCP deployment blocked (Hermes profile '$targetHermesProfile' not found: $niReason)."
+        }
+        if ($resolvedPlatforms.Count -eq 1 -and $resolvedPlatforms[0] -ceq 'Hermes') {
+            throw 'MCP deployment blocked (Hermes not installed at default home).'
+        }
     }
 
     $pending = @($plan.Items | Where-Object { $_.Action -cin @('add', 'update') })
@@ -2649,14 +2674,21 @@ function Invoke-McpDeploy {
     }
 
     # Re-read plan after scan gate to avoid applying stale assumptions.
-    $freshPlan = Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server
+    $freshPlan = Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server -HermesProfile $HermesProfile -ExplicitProfile:$isExplicitProfile
     $freshBlocked = @($freshPlan.Items | Where-Object { $_.Action -ceq 'blocked' })
     if ($freshBlocked.Count -gt 0) {
         throw 'MCP state became blocked during pre-Apply validation.'
     }
     $freshNotInstalledHermes = @($freshPlan.Items | Where-Object { $_.Platform -ceq 'Hermes' -and $_.Action -ceq 'not-installed' })
-    if ($resolvedPlatforms.Count -eq 1 -and $resolvedPlatforms[0] -ceq 'Hermes' -and $freshNotInstalledHermes.Count -gt 0) {
-        throw 'MCP deployment blocked (Hermes not installed at default home).'
+    if ($freshNotInstalledHermes.Count -gt 0) {
+        $freshNiReason = $freshNotInstalledHermes[0].Reason
+        $freshHermesProfile = if ($freshPlan.Contains('HermesProfile')) { [string]$freshPlan['HermesProfile'] } else { 'default' }
+        if (($freshNiReason -ceq 'hermes-profile-not-found') -or (-not [string]::Equals($freshHermesProfile, 'default', [System.StringComparison]::Ordinal))) {
+            throw "MCP deployment blocked (Hermes profile '$freshHermesProfile' not found: $freshNiReason)."
+        }
+        if ($resolvedPlatforms.Count -eq 1 -and $resolvedPlatforms[0] -ceq 'Hermes') {
+            throw 'MCP deployment blocked (Hermes not installed at default home).'
+        }
     }
     $freshPending = @($freshPlan.Items | Where-Object { $_.Action -cin @('add', 'update') })
     if (-not (Test-McpPendingPlanMatches -Expected $pending -Actual $freshPending)) {
@@ -2677,7 +2709,10 @@ function Invoke-McpDeploy {
         $existed = Test-Path -LiteralPath $path -PathType Leaf
         $backupFile = $null
         if ($existed) {
-            $rel = $path.Substring($HomeRoot.Length).TrimStart('\', '/')
+            $rel = [IO.Path]::GetRelativePath($HomeRoot, $path)
+            if ([IO.Path]::IsPathRooted($rel) -or $rel.StartsWith('..')) {
+                throw "MCP backup target escapes HomeRoot for platform $pName."
+            }
             $backupFile = Join-Path $backupDir $rel
             [IO.Directory]::CreateDirectory((Split-Path -Parent $backupFile)) | Out-Null
             Copy-Item -LiteralPath $path -Destination $backupFile -Force
@@ -2699,7 +2734,10 @@ function Invoke-McpDeploy {
         $codexConfigPath = $codexItems[0].TargetPath
         Assert-PlainPathNoReparse -Path $codexConfigPath -AllowMissing -MessagePrefix 'MCP target path cannot contain reparse points'
         if (Test-Path -LiteralPath $codexConfigPath -PathType Leaf) {
-            $rel = $codexConfigPath.Substring($HomeRoot.Length).TrimStart('\', '/')
+            $rel = [IO.Path]::GetRelativePath($HomeRoot, $codexConfigPath)
+            if ([IO.Path]::IsPathRooted($rel) -or $rel.StartsWith('..')) {
+                throw 'MCP backup target escapes HomeRoot for platform Codex.'
+            }
             $backupFile = Join-Path $backupDir $rel
             [IO.Directory]::CreateDirectory((Split-Path -Parent $backupFile)) | Out-Null
             Copy-Item -LiteralPath $codexConfigPath -Destination $backupFile -Force
@@ -2712,7 +2750,12 @@ function Invoke-McpDeploy {
         foreach ($target in $fileTargets) {
             $attemptedFiles.Add($target)
             if ($target.Kind -ceq 'Yaml') {
-                Set-McpHermesYamlEntries -HomeRoot $HomeRoot -Path $target.Path -PlatformItems $target.Items
+                if ($isExplicitProfile) {
+                    Set-McpHermesYamlEntries -HomeRoot $HomeRoot -Path $target.Path -PlatformItems $target.Items -HermesProfile $HermesProfile -ExplicitProfile
+                }
+                else {
+                    Set-McpHermesYamlEntries -HomeRoot $HomeRoot -Path $target.Path -PlatformItems $target.Items
+                }
             }
             else {
                 Set-McpJsonEntries -Path $target.Path -ContainerPath $target.ContainerPath -PlatformItems $target.Items
@@ -2761,7 +2804,7 @@ function Invoke-McpDeploy {
     }
 
     # Post-Apply readback verification.
-    $readback = Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server
+    $readback = Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server -HermesProfile $HermesProfile -ExplicitProfile:$isExplicitProfile
     foreach ($applied in $pending) {
         $verified = @($readback.Items | Where-Object { $_.Platform -ceq $applied.Platform -and $_.Server -ceq $applied.Server })
         if ($verified.Count -ne 1 -or $verified[0].Action -cne 'unchanged') {
@@ -2795,7 +2838,8 @@ function Write-McpPlanReport {
         [Parameter(Mandatory)] [hashtable] $Report,
         [Parameter(Mandatory)] [string] $ModeLabel
     )
-    Write-Host "mcp-sync ($ModeLabel)  platforms: $($Report.Platforms -join ', ')  servers: $($Report.Servers -join ', ')" -ForegroundColor Cyan
+    $hermesProfileSuffix = if ($Report.Contains('HermesProfile') -and ($Report['HermesProfile'] -cne 'default')) { "  hermes-profile: $($Report['HermesProfile'])" } else { '' }
+    Write-Host "mcp-sync ($ModeLabel)  platforms: $($Report.Platforms -join ', ')  servers: $($Report.Servers -join ', ')$hermesProfileSuffix" -ForegroundColor Cyan
     foreach ($item in $Report.Items) {
         $color = switch ($item.Action) {
             'add' { 'Green' }
@@ -2843,11 +2887,12 @@ if ([string]::IsNullOrWhiteSpace($HomeRoot)) {
     throw 'HomeRoot could not be determined.'
 }
 
+$hermesProfileExplicit = $PSBoundParameters.ContainsKey('HermesProfile')
 $report = if ($Action -eq 'Status') {
-    Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server
+    Get-McpPlan -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server -HermesProfile $HermesProfile -ExplicitProfile:$hermesProfileExplicit
 }
 else {
-    Invoke-McpDeploy -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server -BackupRoot $BackupRoot -DoApply:$Apply -SkipSecretScan:$SkipSecretScan -Quiet:$Json
+    Invoke-McpDeploy -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -Server $Server -BackupRoot $BackupRoot -HermesProfile $HermesProfile -ExplicitProfile:$hermesProfileExplicit -DoApply:$Apply -SkipSecretScan:$SkipSecretScan -Quiet:$Json
 }
 
 if ($Json -or $JsonPath) {

@@ -742,8 +742,12 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Assert ($rU.Code -ne 0 -and $rU.Out -match 'Hermes config push blocked \(hermes-non-default-profile-unsupported\)') 'hermes: non-default active_profile blocks push'
 
     Set-File -Path $activeProfileFile -Content "DEFAULT`n"
+    $stateUpperDefault = Get-ConfigHermesRootState -HomeRoot $thBlock
+    Assert ($stateUpperDefault.Blocked -and $stateUpperDefault.Reason -eq 'hermes-non-default-profile-unsupported') 'hermes: uppercase DEFAULT active_profile is blocked'
+
+    Set-File -Path $activeProfileFile -Content "default`n"
     $stateDefaultProfile = Get-ConfigHermesRootState -HomeRoot $thBlock
-    Assert ($stateDefaultProfile.Installed -and -not $stateDefaultProfile.Blocked) 'hermes: default active_profile is allowed'
+    Assert ($stateDefaultProfile.Installed -and -not $stateDefaultProfile.Blocked) 'hermes: lowercase default active_profile is allowed'
 
     Remove-Item -LiteralPath $activeProfileFile -Force
     New-Item -ItemType Directory -Path $activeProfileFile -Force | Out-Null
@@ -814,6 +818,129 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $capturedSoul = [IO.File]::ReadAllText((Join-Path $trExcl 'hermes/SOUL.md'))
     Assert ($rPush.Code -eq 0 -and $capturedSoul.TrimEnd("`r", "`n") -eq '# Hermes Managed v2' -and $capturedSoul -notmatch 'Custom Persona|AI-AGENT-DOTFILES') 'hermes: push captures only managed block body'
     Assert (-not (Test-Path -LiteralPath (Join-Path $trExcl 'hermes/.env')) -and -not (Test-Path -LiteralPath (Join-Path $trExcl 'hermes/auth.json')) -and ([IO.File]::ReadAllText((Join-Path $trExcl 'hermes/config.yaml'))) -eq "repo_yaml: should_not_pull`n") 'hermes: push never captures config.yaml, .env, or auth.json'
+
+    # 5. Multi-profile Hermes (-HermesProfile): valid named profile, active_profile override,
+    #    JSON HermesProfile field, backup isolation, and fail-closed guards.
+    Write-Host "`n[Hermes multi-profile config-sync]" -ForegroundColor Cyan
+    $trMp = New-TempRepo -Name 'hermes-mp-repo'
+    $thMp = Join-Path $work 'hermes-mp-home'
+    $bkMp = Join-Path $work 'hermes-mp-backup'
+    $mpRoot = Join-Path $thMp 'AppData/Local/hermes'
+    $mpWorkDir = Join-Path $mpRoot 'profiles/work'
+    $mpGhostDir = Join-Path $mpRoot 'profiles/ghost'
+    $mpDeletedDir = Join-Path $mpRoot 'profiles/.deleted'
+    [IO.Directory]::CreateDirectory($mpWorkDir) | Out-Null
+    [IO.Directory]::CreateDirectory($mpGhostDir) | Out-Null
+    [IO.Directory]::CreateDirectory($mpDeletedDir) | Out-Null
+    Set-File -Path (Join-Path $trMp 'hermes/SOUL.md') -Content "# Hermes Multi-Profile v1`n"
+    Set-File -Path (Join-Path $trMp 'antigravity/AGENTS.md') -Content "# AG Rules`n"
+    Set-File -Path (Join-Path $mpRoot 'SOUL.md') -Content "<!-- BEGIN AI-AGENT-DOTFILES: hermes/SOUL.md -->`n# Default Original`n<!-- END AI-AGENT-DOTFILES: hermes/SOUL.md -->`n"
+    Set-File -Path (Join-Path $mpWorkDir 'config.yaml') -Content "model: work`n"
+    Set-File -Path (Join-Path $mpWorkDir 'SOUL.md') -Content (@(
+        '# Work Persona Header'
+        '<!-- BEGIN AI-AGENT-DOTFILES: hermes/SOUL.md -->'
+        '# Work Old Managed'
+        '<!-- END AI-AGENT-DOTFILES: hermes/SOUL.md -->'
+    ) -join "`n")
+    Set-File -Path (Join-Path $mpGhostDir 'notes.txt') -Content "no identity`n"
+    Set-File -Path (Join-Path $mpDeletedDir 'deleted_p') -Content "tombstone`n"
+    Set-File -Path (Join-Path $mpRoot 'active_profile') -Content "work`n"
+
+    # Omitted -HermesProfile blocks when active_profile='work'
+    $rMpOmit = Invoke-Script -Script $statusScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-Json')
+    $mpOmitRows = @($rMpOmit.Out | ConvertFrom-Json)
+    Assert ($rMpOmit.Code -eq 0 -and $mpOmitRows[0].Status -eq 'blocked' -and $mpOmitRows[0].Detail -eq 'hermes-non-default-profile-unsupported') 'hermes-mp: omitted -HermesProfile blocks on non-default active_profile'
+
+    # Explicit -HermesProfile default overrides sticky active_profile='work'
+    $rMpDefStatus = Invoke-Script -Script $statusScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'default', '-Json')
+    $mpDefRows = @($rMpDefStatus.Out | ConvertFrom-Json)
+    Assert ($rMpDefStatus.Code -eq 0 -and $mpDefRows[0].Status -eq 'differs' -and $mpDefRows[0].Detail -eq 'managed block differs') 'hermes-mp: explicit -HermesProfile default overrides sticky active_profile'
+
+    # Explicit -HermesProfile work: status, dry-run -Json (HermesProfile + array serialization), Apply + backup isolation, push
+    $rMpWorkStatus = Invoke-Script -Script $statusScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'work', '-Json')
+    $mpWorkRows = @($rMpWorkStatus.Out | ConvertFrom-Json)
+    Assert ($rMpWorkStatus.Code -eq 0 -and $mpWorkRows[0].Status -eq 'differs' -and $mpWorkRows[0].Detail -eq 'managed block differs') 'hermes-mp: explicit -HermesProfile work inspects profiles/work/SOUL.md'
+
+    $rMpPullJson = Invoke-Script -Script $pullScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'work', '-BackupRoot', $bkMp, '-Json')
+    $mpPullObj = $rMpPullJson.Out | ConvertFrom-Json
+    Assert ($rMpPullJson.Code -eq 0 -and $mpPullObj.HermesProfile -ceq 'work' -and $mpPullObj.Summary.update -eq 1 -and ($rMpPullJson.Out -match '"Platforms"\s*:\s*\[\s*"Hermes"\s*\]') -and ($rMpPullJson.Out -match '"Items"\s*:\s*\[')) 'hermes-mp: config-pull -Json includes HermesProfile=work and serializes arrays cleanly'
+
+    # Non-Hermes config-pull -Json omits HermesProfile
+    $rAgPullJson = Invoke-Script -Script $pullScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Antigravity', '-BackupRoot', $bkMp, '-Json')
+    $agPullObj = $rAgPullJson.Out | ConvertFrom-Json
+    Assert ($rAgPullJson.Code -eq 0 -and (-not $agPullObj.PSObject.Properties['HermesProfile'])) 'hermes-mp: config-pull -Json omits HermesProfile when Hermes is not in scope'
+
+    # Apply pull to 'work' -> updates profiles/work/SOUL.md, leaves default SOUL.md untouched, backs up under profiles/work/SOUL.md
+    $defaultSoulBefore = [IO.File]::ReadAllText((Join-Path $mpRoot 'SOUL.md'))
+    $rMpPullApply = Invoke-Script -Script $pullScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'work', '-BackupRoot', $bkMp, '-Apply', '-SkipSecretScan')
+    $workSoulAfter = [IO.File]::ReadAllText((Join-Path $mpWorkDir 'SOUL.md'))
+    $workBakFiles = @(Get-ChildItem -LiteralPath $bkMp -Recurse -File -Filter 'SOUL.md' | Where-Object { $_.FullName -match 'profiles[\\/]work[\\/]SOUL\.md$' })
+    Assert ($rMpPullApply.Code -eq 0 -and $workSoulAfter -match '# Work Persona Header' -and $workSoulAfter -match '# Hermes Multi-Profile v1' -and ([IO.File]::ReadAllText((Join-Path $mpRoot 'SOUL.md')) -ceq $defaultSoulBefore) -and $workBakFiles.Count -eq 1) 'hermes-mp: pull -Apply updates profiles/work/SOUL.md, isolates backup path, and preserves default SOUL.md'
+
+    # Idempotent pull -Json emits empty Items array
+    $rMpPullEmpty = Invoke-Script -Script $pullScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'work', '-BackupRoot', $bkMp, '-Json')
+    Assert ($rMpPullEmpty.Code -eq 0 -and ($rMpPullEmpty.Out -match '"Items"\s*:\s*\[\s*\]') -and ($rMpPullEmpty.Out | ConvertFrom-Json).HermesProfile -ceq 'work') 'hermes-mp: idempotent pull -Json keeps HermesProfile and empty Items array'
+
+    # Push from 'work' captures only managed block from profiles/work/SOUL.md
+    Set-File -Path (Join-Path $mpWorkDir 'SOUL.md') -Content (@(
+        '# Work Persona Header'
+        '<!-- BEGIN AI-AGENT-DOTFILES: hermes/SOUL.md -->'
+        '# Hermes Multi-Profile v2'
+        '<!-- END AI-AGENT-DOTFILES: hermes/SOUL.md -->'
+    ) -join "`n")
+    $rMpPushApply = Invoke-Script -Script $pushScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'work', '-BackupRoot', $bkMp, '-Apply', '-SkipSecretScan')
+    Assert ($rMpPushApply.Code -eq 0 -and (([IO.File]::ReadAllText((Join-Path $trMp 'hermes/SOUL.md'))).TrimEnd("`r", "`n") -ceq '# Hermes Multi-Profile v2')) 'hermes-mp: push -HermesProfile work captures managed block from named profile'
+
+    # Missing named profile -> not-installed / hermes-profile-not-found (status), refused (pull & push, no dir created)
+    $rMpMissSt = Invoke-Script -Script $statusScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'missing_p', '-Json')
+    $mpMissRows = @($rMpMissSt.Out | ConvertFrom-Json)
+    Assert ($rMpMissSt.Code -eq 0 -and $mpMissRows[0].Status -eq 'not-installed' -and $mpMissRows[0].Detail -eq 'hermes-profile-not-found') 'hermes-mp: missing named profile reports not-installed / hermes-profile-not-found in status'
+    $rMpMissPull = Invoke-Script -Script $pullScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'missing_p', '-BackupRoot', $bkMp, '-Apply', '-SkipSecretScan')
+    $rMpMissPush = Invoke-Script -Script $pushScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'missing_p', '-BackupRoot', $bkMp)
+    Assert ($rMpMissPull.Code -ne 0 -and $rMpMissPull.Out -match 'hermes-profile-not-found' -and $rMpMissPush.Code -ne 0 -and $rMpMissPush.Out -match 'hermes-profile-not-found' -and (-not (Test-Path -LiteralPath (Join-Path $mpRoot 'profiles/missing_p')))) 'hermes-mp: missing named profile refuses pull & push without creating profile dir'
+
+    # Tombstoned & ghost profiles fail closed across status/pull/push
+    foreach ($failCase in @(
+        @{ Profile = 'deleted_p'; Reason = 'hermes-profile-deleted'; Label = 'tombstoned profile' },
+        @{ Profile = 'ghost'; Reason = 'hermes-profile-no-identity'; Label = 'ghost profile' }
+    )) {
+        $rSt = Invoke-Script -Script $statusScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', $failCase.Profile, '-Json')
+        $rPl = Invoke-Script -Script $pullScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', $failCase.Profile, '-BackupRoot', $bkMp)
+        $rPs = Invoke-Script -Script $pushScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', $failCase.Profile, '-BackupRoot', $bkMp)
+        Assert ($rSt.Code -eq 0 -and (@($rSt.Out | ConvertFrom-Json)[0].Status -eq 'blocked') -and (@($rSt.Out | ConvertFrom-Json)[0].Detail -eq $failCase.Reason) -and $rPl.Code -ne 0 -and $rPl.Out -match $failCase.Reason -and $rPs.Code -ne 0 -and $rPs.Out -match $failCase.Reason) "hermes-mp: $($failCase.Label) fails closed across status/pull/push"
+    }
+
+    # Reserved / invalid profile names rejected across status/pull/push
+    foreach ($badP in @('hermes', 'root', 'tmp', '../escape', 'UPPER', '')) {
+        foreach ($cfgScr in @($statusScript, $pullScript, $pushScript)) {
+            $rBadP = Invoke-Script -Script $cfgScr -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', $badP)
+            Assert ($rBadP.Code -ne 0 -and $rBadP.Out -match 'hermes-profile-name-invalid') "hermes-mp: $(Split-Path -Leaf $cfgScr) rejects invalid/reserved -HermesProfile '$badP'"
+        }
+    }
+
+    # Reparse point at named profile dir blocks status/pull/push
+    $mpJuncOutside = Join-Path $work 'hermes-mp-junc-target'
+    Set-File -Path (Join-Path $mpJuncOutside 'config.yaml') -Content "model: junc`n"
+    $mpJuncLink = Join-Path $mpRoot 'profiles/junc_p'
+    New-Item -ItemType Junction -Path $mpJuncLink -Target $mpJuncOutside | Out-Null
+    try {
+        $rJSt = Invoke-Script -Script $statusScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'junc_p', '-Json')
+        $rJPl = Invoke-Script -Script $pullScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'junc_p', '-BackupRoot', $bkMp)
+        Assert ($rJSt.Code -eq 0 -and (@($rJSt.Out | ConvertFrom-Json)[0].Status -eq 'blocked') -and (@($rJSt.Out | ConvertFrom-Json)[0].Detail -eq 'reparse-point-blocked') -and $rJPl.Code -ne 0 -and $rJPl.Out -match 'reparse-point-blocked') 'hermes-mp: junction at profiles/<p> blocks status and pull'
+    }
+    finally {
+        [IO.Directory]::Delete($mpJuncLink)
+    }
+
+    # Env override still blocks even with explicit -HermesProfile work
+    try {
+        $env:HERMES_DATA_DIR_SUFFIX = 'canary'
+        $rEnvMp = Invoke-Script -Script $statusScript -ScriptArgs @('-RepoRoot', $trMp, '-HomeRoot', $thMp, '-Platform', 'Hermes', '-HermesProfile', 'work', '-Json')
+        Assert ($rEnvMp.Code -eq 0 -and (@($rEnvMp.Out | ConvertFrom-Json)[0].Status -eq 'blocked') -and (@($rEnvMp.Out | ConvertFrom-Json)[0].Detail -eq 'hermes-home-override-unsupported')) 'hermes-mp: HERMES_DATA_DIR_SUFFIX still blocks explicit -HermesProfile work'
+    }
+    finally {
+        Remove-Item Env:HERMES_DATA_DIR_SUFFIX -ErrorAction SilentlyContinue
+    }
 
     if ($script:fail -eq 0) { $outcome = 'Passed' }
 }
