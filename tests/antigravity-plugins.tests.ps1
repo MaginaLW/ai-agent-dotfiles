@@ -245,12 +245,109 @@ try {
     $config = Get-Content $script:AgConfigPath -Raw
     Set-TestFile -Path $script:AgConfigPath -Content ([regex]::Replace($config, 'Skills\s*=\s*@\([\s\S]*?\)', "Skills = @('missing-skill')"))
     Assert-PluginThrows { Initialize-AgPluginContext $root } 'missing SKILL\.md' 'missing selected skill source is rejected'
-    $previousAppData = [Environment]::GetEnvironmentVariable('ANTIGRAVITY_APP_DATA_DIR')
+    $envRoot = New-PluginFixture 'env-overrides'
+    $envState = Join-Path $envRoot 'state'
+    $agEnvNames = @('ANTIGRAVITY_GEMINI_DIR','ANTIGRAVITY_CONFIG_REL_DIR','ANTIGRAVITY_APP_DATA_DIR','JETSKI_APP_DATA_DIR')
+    $savedAgEnv = @{}
+    foreach ($name in $agEnvNames) { $savedAgEnv[$name] = [Environment]::GetEnvironmentVariable($name) }
+    $savedCurrentDir = [Environment]::CurrentDirectory
     try {
-        [Environment]::SetEnvironmentVariable('ANTIGRAVITY_APP_DATA_DIR', (Join-Path $suiteWork 'custom-appdata'))
-        Assert-PluginThrows { Initialize-AgPluginContext $root } 'Native configuration overrides' 'non-default ANTIGRAVITY_APP_DATA_DIR override is rejected'
+        $userProfile = [Environment]::GetFolderPath('UserProfile')
+        $profileDrive = $userProfile.Substring(0, 2)
+        $defaultGeminiDir = [IO.Path]::GetFullPath((Join-Path $userProfile '.gemini')).TrimEnd('\','/')
+        $defaultAppDataDir = [IO.Path]::GetFullPath((Join-Path $userProfile '.gemini/antigravity')).TrimEnd('\','/')
+        $defaultGeminiForward = $defaultGeminiDir.Replace('\','/')
+        $defaultAppDataForward = $defaultAppDataDir.Replace('\','/')
+        $zwsp = [char]0x200B
+        $shy = [char]0x00AD
+        $bom = [char]0xFEFF
+        $fiLigature = [char]0xFB01
+
+        # All four host-injected defaults together must succeed cleanly.
+        [Environment]::SetEnvironmentVariable('ANTIGRAVITY_GEMINI_DIR', $defaultGeminiDir)
+        [Environment]::SetEnvironmentVariable('ANTIGRAVITY_CONFIG_REL_DIR', 'config')
+        [Environment]::SetEnvironmentVariable('ANTIGRAVITY_APP_DATA_DIR', $defaultAppDataForward)
+        [Environment]::SetEnvironmentVariable('JETSKI_APP_DATA_DIR', 'antigravity')
+        Initialize-AgPluginContext -Root $envRoot -StateRoot $envState
+        Assert-PluginTest ($script:AgRepo -eq $envRoot) 'all four host-injected default env vars are accepted together'
+
+        $envCases = @(
+            @{
+                Name = 'ANTIGRAVITY_GEMINI_DIR'
+                Allow = @($defaultGeminiDir, "$defaultGeminiForward/", ($defaultGeminiDir.ToLowerInvariant() + '\'), "$defaultGeminiDir\.")
+                Reject = @(
+                    (Join-Path $suiteWork 'custom-gemini'), '.gemini', '\.gemini', "${profileDrive}.gemini",
+                    "\\?\$defaultGeminiDir", '\\localhost\share\.gemini',
+                    (Join-Path $userProfile 'other\..\.gemini'), "$defaultGeminiDir ", "$defaultGeminiDir.", '   ',
+                    (Join-Path $userProfile "${zwsp}.gemini"), (Join-Path $userProfile ".ge${shy}mini"), "$defaultGeminiDir\${zwsp}."
+                )
+            }
+            @{
+                Name = 'ANTIGRAVITY_CONFIG_REL_DIR'
+                Allow = @('config', 'CONFIG', 'config/', 'config\', './config', '.\config/', './config/.')
+                Reject = @(
+                    'custom-config', 'config/sub', '../config', 'foo/../config', '/config', '\config', "${profileDrive}config",
+                    (Join-Path $defaultGeminiDir 'config'), 'config.', 'config ', '.', '   ',
+                    "con${fiLigature}g", "config$zwsp", "con${shy}fig", "${bom}config", "config/${zwsp}."
+                )
+            }
+            @{
+                Name = 'ANTIGRAVITY_APP_DATA_DIR'
+                Allow = @($defaultAppDataForward, $defaultAppDataDir, "$defaultAppDataForward/", ($defaultAppDataDir.ToLowerInvariant() + '\'), "$defaultAppDataDir\.")
+                Reject = @(
+                    (Join-Path $suiteWork 'custom-appdata'), '.gemini/antigravity', 'antigravity', "${profileDrive}.gemini\antigravity",
+                    "\\?\$defaultAppDataDir", '\\localhost\share\.gemini\antigravity',
+                    (Join-Path $defaultGeminiDir 'other\..\antigravity'), "$defaultAppDataDir ", "$defaultAppDataDir.", '   ',
+                    (Join-Path $defaultGeminiDir "${zwsp}antigravity"), (Join-Path $defaultGeminiDir "anti${shy}gravity"), "$defaultAppDataDir\${zwsp}."
+                )
+            }
+            @{
+                Name = 'JETSKI_APP_DATA_DIR'
+                Allow = @('antigravity', 'ANTIGRAVITY', 'antigravity/', 'antigravity\', './antigravity', '.\antigravity/', './antigravity/.')
+                Reject = @(
+                    'custom-jetski', 'antigravity/sub', '../antigravity', 'foo/../antigravity', '/antigravity', '\antigravity', "${profileDrive}antigravity",
+                    $defaultAppDataDir, 'antigravity.', 'antigravity ', '.', '   ',
+                    "antigravity$zwsp", "anti${shy}gravity", "${bom}antigravity", "antigravity/${zwsp}."
+                )
+            }
+        )
+        foreach ($case in $envCases) {
+            foreach ($name in $agEnvNames) { [Environment]::SetEnvironmentVariable($name, $null) }
+            foreach ($val in $case.Allow) {
+                [Environment]::SetEnvironmentVariable($case.Name, $val)
+                Initialize-AgPluginContext -Root $envRoot -StateRoot $envState
+                Assert-PluginTest ($script:AgRepo -eq $envRoot) "default-equivalent $($case.Name) value '$val' is accepted"
+            }
+            foreach ($val in $case.Reject) {
+                [Environment]::SetEnvironmentVariable($case.Name, $val)
+                Assert-PluginThrows { Initialize-AgPluginContext -Root $envRoot -StateRoot $envState } 'Native configuration overrides' "non-default $($case.Name) value '$val' is rejected"
+            }
+            # One non-default override still fails closed even when the other three are host defaults.
+            [Environment]::SetEnvironmentVariable('ANTIGRAVITY_GEMINI_DIR', $defaultGeminiDir)
+            [Environment]::SetEnvironmentVariable('ANTIGRAVITY_CONFIG_REL_DIR', 'config')
+            [Environment]::SetEnvironmentVariable('ANTIGRAVITY_APP_DATA_DIR', $defaultAppDataForward)
+            [Environment]::SetEnvironmentVariable('JETSKI_APP_DATA_DIR', 'antigravity')
+            [Environment]::SetEnvironmentVariable($case.Name, $case.Reject[0])
+            Assert-PluginThrows { Initialize-AgPluginContext -Root $envRoot -StateRoot $envState } 'Native configuration overrides' "non-default $($case.Name) fails closed alongside other defaults"
+        }
+
+        # Relative and drive-relative paths for absolute variables must still fail closed even if CWD is UserProfile.
+        foreach ($name in $agEnvNames) { [Environment]::SetEnvironmentVariable($name, $null) }
+        [Environment]::CurrentDirectory = $userProfile
+        foreach ($relGemini in @('.gemini', "${profileDrive}.gemini")) {
+            [Environment]::SetEnvironmentVariable('ANTIGRAVITY_GEMINI_DIR', $relGemini)
+            Assert-PluginThrows { Initialize-AgPluginContext -Root $envRoot -StateRoot $envState } 'Native configuration overrides' "relative ANTIGRAVITY_GEMINI_DIR '$relGemini' is rejected even when CWD is UserProfile"
+        }
+        [Environment]::SetEnvironmentVariable('ANTIGRAVITY_GEMINI_DIR', $null)
+        foreach ($relAppData in @('.gemini/antigravity', "${profileDrive}.gemini\antigravity")) {
+            [Environment]::SetEnvironmentVariable('ANTIGRAVITY_APP_DATA_DIR', $relAppData)
+            Assert-PluginThrows { Initialize-AgPluginContext -Root $envRoot -StateRoot $envState } 'Native configuration overrides' "relative ANTIGRAVITY_APP_DATA_DIR '$relAppData' is rejected even when CWD is UserProfile"
+        }
     }
-    finally { [Environment]::SetEnvironmentVariable('ANTIGRAVITY_APP_DATA_DIR', $previousAppData) }
+    finally {
+        [Environment]::CurrentDirectory = $savedCurrentDir
+        foreach ($name in $agEnvNames) { [Environment]::SetEnvironmentVariable($name, $savedAgEnv[$name]) }
+    }
     $root = New-PluginFixture 'components'
     Set-TestFile -Path $script:AgConfigPath -Content ([regex]::Replace((Get-Content $script:AgConfigPath -Raw), "Version = '[^']+'", "Version = '0.3.0'; Hooks = @()"))
     Assert-PluginThrows { Initialize-AgPluginContext $root } 'unsupported components' 'unreviewed component configuration is rejected'

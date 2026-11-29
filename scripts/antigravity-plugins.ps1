@@ -52,18 +52,46 @@ function Get-AgDefaultStateRoot {
     return (Join-Path $base 'ai-agent-dotfiles.deploy\antigravity')
 }
 
+function Test-AgDefaultAbsolutePath {
+    param([string] $Value, [string] $ExpectedFullPath)
+    if ([string]::IsNullOrWhiteSpace($Value) -or -not [string]::Equals($Value, $Value.Trim(), [StringComparison]::Ordinal)) { return $false }
+    if (-not [IO.Path]::IsPathFullyQualified($Value)) { return $false }
+    $segments = @($Value.Split([char[]]@('\','/')))
+    if (@($segments | Where-Object { [string]::Equals($_, '..', [StringComparison]::Ordinal) }).Count -gt 0) { return $false }
+    # Reject trailing spaces or dots on non-'.' segments, which Win32 GetFullPath strips.
+    if (@($segments | Where-Object { $_.Length -gt 0 -and -not [string]::Equals($_, '.', [StringComparison]::Ordinal) -and ($_ -match '[\s\.]$') }).Count -gt 0) { return $false }
+    try {
+        return [string]::Equals([IO.Path]::GetFullPath($Value).TrimEnd('\','/'), $ExpectedFullPath.TrimEnd('\','/'), [StringComparison]::OrdinalIgnoreCase)
+    }
+    catch { return $false }
+}
+
+function Test-AgDefaultRelativeDir {
+    param([string] $Value, [string] $ExpectedName)
+    if ([string]::IsNullOrWhiteSpace($Value) -or -not [string]::Equals($Value, $Value.Trim(), [StringComparison]::Ordinal)) { return $false }
+    if ([IO.Path]::IsPathRooted($Value)) { return $false }
+    $segments = @($Value.Split([char[]]@('\','/')))
+    if (@($segments | Where-Object { [string]::Equals($_, '..', [StringComparison]::Ordinal) }).Count -gt 0) { return $false }
+    $significant = @($segments | Where-Object { $_.Length -gt 0 -and -not [string]::Equals($_, '.', [StringComparison]::Ordinal) })
+    return ($significant.Count -eq 1 -and [string]::Equals($significant[0], $ExpectedName, [StringComparison]::OrdinalIgnoreCase))
+}
+
 function Initialize-AgPluginContext {
     param([string] $Root, [string] $StateRoot = '')
+    $userProfile = [Environment]::GetFolderPath('UserProfile')
+    $defaultGeminiDir = [IO.Path]::GetFullPath((Join-Path $userProfile '.gemini')).TrimEnd('\','/')
+    $defaultAppDataDir = [IO.Path]::GetFullPath((Join-Path $userProfile '.gemini/antigravity')).TrimEnd('\','/')
     foreach ($variable in 'ANTIGRAVITY_GEMINI_DIR','ANTIGRAVITY_CONFIG_REL_DIR','ANTIGRAVITY_APP_DATA_DIR','JETSKI_APP_DATA_DIR') {
         $override = [Environment]::GetEnvironmentVariable($variable)
         if ([string]::IsNullOrEmpty($override)) { continue }
-        if ($variable -ceq 'ANTIGRAVITY_APP_DATA_DIR') {
-            $defaultAppData = [IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath('UserProfile')) '.gemini/antigravity')).TrimEnd('\','/')
-            try {
-                if ([IO.Path]::GetFullPath($override).TrimEnd('\','/') -ieq $defaultAppData) { continue }
-            }
-            catch { }
+        $isDefault = switch -Exact -CaseSensitive ($variable) {
+            'ANTIGRAVITY_GEMINI_DIR'     { Test-AgDefaultAbsolutePath -Value $override -ExpectedFullPath $defaultGeminiDir }
+            'ANTIGRAVITY_CONFIG_REL_DIR' { Test-AgDefaultRelativeDir  -Value $override -ExpectedName 'config' }
+            'ANTIGRAVITY_APP_DATA_DIR'   { Test-AgDefaultAbsolutePath -Value $override -ExpectedFullPath $defaultAppDataDir }
+            'JETSKI_APP_DATA_DIR'        { Test-AgDefaultRelativeDir  -Value $override -ExpectedName 'antigravity' }
+            default                      { $false }
         }
+        if ($isDefault) { continue }
         throw 'Native configuration overrides are unsupported until their target contract is verified.'
     }
     $script:AgRepo = (Resolve-Path -LiteralPath $Root).Path
