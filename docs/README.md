@@ -278,11 +278,11 @@ profile 写失败时，将当前尝试写入的文件也纳入 best-effort rollb
 ExcludedItems，以及所有平台都不捕获的 `CommonExcludedItems`：密钥、证书、备份与临时文件类）。
 
 - `config-status.ps1`：只读 drift 报告（repo ↔ home），逐项报告 in-sync / differs / repo-only / home-only / not-installed / blocked，遵守 ExcludedItems。
-  Codex、Antigravity `AGENTS.md` 与 Hermes `SOUL.md` 均比较受管 block；缺少 block 时报告 `managed block missing`，不能按整文件相同视为已同步。Hermes 未安装时只读报告 `not-installed`，遇到非默认 `HERMES_HOME`、`HERMES_DATA_DIR_SUFFIX`、非 `default` 的 `active_profile` 或 reparse point 时报告 `blocked`。
+  Codex、Antigravity `AGENTS.md` 与 Hermes `SOUL.md` 均比较受管 block；缺少 block 时报告 `managed block missing`，不能按整文件相同视为已同步。Hermes 未安装时只读报告 `not-installed`，省略 `-HermesProfile` 时仅针对 `default` 且在 `active_profile` 非 `default` 时报告 `blocked`；显式传入 `-HermesProfile <name>`（如 `default` 或已创建的命名 profile）可覆写粘性 `active_profile` 并定位到 `%LOCALAPPDATA%\hermes\profiles\<name>\SOUL.md`，遇到非默认 `HERMES_HOME`、`HERMES_DATA_DIR_SUFFIX`、缺失/已删除（`.deleted` 墓碑）/缺少身份标记的空壳 profile 或 reparse point 时仍 fail closed。
   `-Json` 输出文件级状态数组。
-- `config-pull.ps1`：repo → home。默认 dry-run（仅预览模式支持 `-Json`，抑制控制台文本并输出 `SchemaVersion = 1` 的结构化计划，含 `Platforms`、`Summary`、`Items`，不含 `HomeRoot` 或文件内容，禁止与 `-Apply` 同用）；`-Apply` 先扫密、逐文件备份被覆盖项再写入。
+- `config-pull.ps1`：repo → home。默认 dry-run（仅预览模式支持 `-Json`，抑制控制台文本并输出 `SchemaVersion = 1` 的结构化计划，含 `Platforms`、可选 `HermesProfile`、`Summary`、`Items`，不含 `HomeRoot` 或文件内容，禁止与 `-Apply` 同用）；`-Apply` 先扫密、逐文件备份被覆盖项再写入。
   Codex、Antigravity `AGENTS.md` 与 Hermes `SOUL.md` 分别只更新 `<!-- BEGIN AI-AGENT-DOTFILES: codex/AGENTS.md -->` /
-  `<!-- BEGIN AI-AGENT-DOTFILES: antigravity/AGENTS.md -->` / `<!-- BEGIN AI-AGENT-DOTFILES: hermes/SOUL.md -->` 对应的受管 block，block 外的个人文本保留。Hermes 在未安装、非默认覆写或非 `default` profile 时 fail closed 拒绝写入，绝不创建假 Hermes 根目录。
+  `<!-- BEGIN AI-AGENT-DOTFILES: antigravity/AGENTS.md -->` / `<!-- BEGIN AI-AGENT-DOTFILES: hermes/SOUL.md -->` 对应的受管 block，block 外的个人文本保留。Hermes 在未安装、目标 profile 不存在/已删除/缺少身份标记、非默认覆写或未传 `-HermesProfile` 且 `active_profile != default` 时 fail closed 拒绝写入，绝不自动创建假 Hermes 根目录或命名 profile。
   已有文件没有 block 时，仅当内容已等于 repo 才自动包裹；否则 fail closed，要求先手工放置 block。
   备份默认写入 `~\.ai-agent-dotfiles-backups\config-backup-<UTC 时间戳>\`（`-BackupRoot` 可改）；
   不整目录 mirror、不 prune（home-only 文件原样保留）。捕获复制异常后，尽力回滚本次已尝试写入的文件：
@@ -418,36 +418,37 @@ pwsh -NoProfile -File scripts/deploy-skills.ps1 -Environment full
 
 ```text
 help                         显示用法
-status                       -> 统一只读状态汇总（环境、Codex Live Skills、config、antigravity、hermes、mcp）[-Json]
+status                       -> 统一只读状态汇总（环境、Codex Live Skills、config、antigravity、hermes skills/plugins、mcp）[-Json] [-HermesProfile <name>]
 dashboard                    -> scripts/dashboard.ps1（启动或复用本地中文监控台）
-doctor                       -> scripts/doctor.ps1
+doctor                       -> scripts/doctor.ps1 [-HermesProfile <name>]
 build                        -> scripts/build-skills.ps1
 scan                         -> scripts/scan-secrets.ps1
 sync                         -> scripts/deploy.ps1
 env list                     列出 harness-source/envs/*.psd1
 env deploy <name>            -> scripts/deploy.ps1 -Environment <name>
-config status | pull | push
+config status | pull | push  -> scripts/config-*.ps1（支持 -HermesProfile <name>）
 profile status | build | apply
 skills promote               -> scripts/promote-skill.ps1
 antigravity build | status | deploy -> scripts/antigravity-plugins.ps1 -Action <action>
-hermes status | deploy       -> scripts/hermes-skills.ps1 -Action <action>
-mcp status | deploy          -> scripts/mcp-sync.ps1 -Action <action>
+hermes status | deploy       -> scripts/hermes-skills.ps1 -Action <action> [-Profile <name>]
+hermes plugins               -> scripts/hermes-plugins.ps1 -Action Status [-Profile <name>]（只读）
+mcp status | deploy          -> scripts/mcp-sync.ps1 -Action <action> [-HermesProfile <name>]
 ```
 
 用 `pwsh -NoProfile -File scripts/agent-dotfiles.ps1 help` 查看命令概览。
-用 `help config` 或 `config help` 查看分组帮助；`status`、`dashboard`、`env`、`profile`、`skills`、`antigravity`、`hermes`、`mcp` 支持相同拼法。
+用 `help config` 或 `config help` 查看分组帮助；`status`、`doctor`、`dashboard`、`env`、`profile`、`skills`、`antigravity`、`hermes`、`mcp` 支持相同拼法。
 帮助说明操作方向、写入范围和常用示例，不执行子脚本。`config push` 仅捕获本机配置到仓库，不是 Git push。
 
 doctor 的 WARN 和退出码保持原有语义，摘要另列已检测到的 `Deploy blockers`。
-Codex 的两个 live 根同时存在时会阻塞部署。若 Hermes 默认根不存在，doctor 记为 `INFO`（不触发 WARN）；出现覆盖环境变量、非 `default` profile、文件占坑或重解析点时记为 `WARN`。对于缺少平台根目录、dirty tree 或跳过 secret scan 等提醒，按各项提示判断。
+Codex 的两个 live 根同时存在时会阻塞部署。若 Hermes 默认根不存在，doctor 记为 `INFO`（不触发 WARN）；传入 `-HermesProfile <name>` 时检查对应 profile 根并列出已安装 profiles；出现覆盖环境变量、未显式传参时非 `default` 的 `active_profile`、缺失/墓碑/空壳 profile、文件占坑或重解析点时记为 `WARN`。对于缺少平台根目录、dirty tree 或跳过 secret scan 等提醒，按各项提示判断。
 `none detected by these checks` 也不表示部署已通过预检，仍须审查 dry-run。
 
-只读命令：`status`、`doctor`、`scan`、不带 `-JsonPath` 的 `env list`、`config status`、`profile status`、`antigravity status`、`hermes status`、`mcp status`。`build` 与 `profile build`
+只读命令：`status`、`doctor`、`scan`、不带 `-JsonPath` 的 `env list`、`config status`、`profile status`、`antigravity status`、`hermes status`、`hermes plugins`、`mcp status`。`build` 与 `profile build`
 只生成可重建输出；`env list -JsonPath`、`antigravity`、`hermes` 与 `mcp` 传入 `-JsonPath` 还会写入指定的报告文件。会写 live home、`skills-source/` 或项目目标的命令（`sync`、`env deploy`、`config pull/push`、
 `profile apply`、`skills promote`、`antigravity deploy`、`hermes deploy`、`mcp deploy`）要求显式 `-DryRun` 或 `-Apply`，统一入口不会自动补 `-Apply`。
 `sync` 与 `env deploy` 都串行执行 skills 和 config；两阶段不原子。直接运行低层脚本可只执行单个阶段。
 
-顶层 `status` 命令并发拉取 `config-status.ps1`（`Codex,Antigravity,Hermes`）、`antigravity-plugins.ps1`、`hermes-skills.ps1`、`mcp-sync.ps1` 及（在已记录环境且本地构建存在时）`deploy-skills.ps1 -Environment <recorded> -SkipBuild -Json`，在文本输出中呈现 `[Codex Live Skills]` 与 `[Hermes Skills]` 摘要，在 `-Json` 中输出顶层 `Skills` 与 `Hermes` 以及 `Summary.Skills` / `Summary.Hermes`。Hermes 返回 `checked`、`not-installed` 或 `blocked` 时均保持退出码 `0`；仅在子进程缺失、超时、非零退出或非法 JSON 时记为错误并返回非零。底层命令支持 `-Json` 时也可直接透传（如 `profile status -ProjectRoot <project> -Json`、`hermes status -Json`、`mcp status -Json`、`deploy-skills.ps1 -Environment work -Json`、`config-pull.ps1 -Platform Antigravity -Json`），统一 CLI 会抑制自己的调用提示和结果提示，让 stdout 保持底层 JSON。`env list` 使用上面的 `-JsonPath`，不支持 `-Json`。
+顶层 `status` 命令并发拉取 `config-status.ps1`（`Codex,Antigravity,Hermes`）、`antigravity-plugins.ps1`、`hermes-skills.ps1`、`hermes-plugins.ps1`、`mcp-sync.ps1` 及（在已记录环境且本地构建存在时）`deploy-skills.ps1 -Environment <recorded> -SkipBuild -Json`（若传入 `-HermesProfile <name>`，自动向 `config-status.ps1` 与 `mcp-sync.ps1` 转发 `-HermesProfile <name>`，向 `hermes-skills.ps1` 与 `hermes-plugins.ps1` 转发 `-Profile <name>`）。文本输出呈现 `[Codex Live Skills]`、`[Hermes Skills]` 与 `[Hermes Plugins]` 摘要；`-Json` 输出顶层 `Skills`、`Hermes` 与 `HermesPlugins` 以及对应 `Summary` 分项。Hermes skills 与 plugins 返回 `checked`、`not-installed` 或 `blocked` 时均保持退出码 `0`；仅在子进程缺失、超时、非零退出或非法 JSON 时记为错误并返回非零。底层命令支持 `-Json` 时也可直接透传（如 `profile status -ProjectRoot <project> -Json`、`hermes status -Json`、`hermes plugins -Json`、`mcp status -Json`、`deploy-skills.ps1 -Environment work -Json`、`config-pull.ps1 -Platform Antigravity -Json`），统一 CLI 会抑制自己的调用提示和结果提示，让 stdout 保持底层 JSON。`env list` 使用上面的 `-JsonPath`，不支持 `-Json`。
 
 
 ## 15. Antigravity 插件
@@ -530,12 +531,13 @@ CLI 新进程不传 `--continue` 或 `--conversation` 时为独立会话。显�
 
 ```powershell
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp status
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp status -HermesProfile <name>
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp deploy -DryRun
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp deploy -Platform Antigravity,Hermes -Server blender -DryRun
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp deploy -Apply
 ```
 
-常用参数：`-Platform Antigravity|Codex|Hermes`（可逗号分隔）、`-Server <name>`、`-Json`、`-JsonPath <file>`、`-BackupRoot <path>`、`-SkipSecretScan`（仅 `deploy` 接受 `-DryRun` / `-Apply` / `-BackupRoot` / `-SkipSecretScan`）。
+常用参数：`-Platform Antigravity|Codex|Hermes`（可逗号分隔）、`-HermesProfile <profile>`（显式指定 Hermes 目标 profile，覆盖粘性 `active_profile`；省略时保持 `default` 并在非 `default` `active_profile` 时阻塞）、`-Server <name>`、`-Json`、`-JsonPath <file>`、`-BackupRoot <path>`、`-SkipSecretScan`（仅 `deploy` 接受 `-DryRun` / `-Apply` / `-BackupRoot` / `-SkipSecretScan`）。
 
 各端按条目投影并保留非托管条目与个人设置：
 
@@ -543,7 +545,7 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp deploy -Apply
 |---|---|---|
 | **Antigravity** | `~/.gemini/config/mcp_config.json` 下的 `mcpServers.<name>`（结构化 JSON 合并） | 其他非托管 `mcpServers` 与顶层字段 |
 | **Codex** | 仅通过官方 `codex mcp list/get/add/remove` CLI 逐项投影 | `[projects.*]`、`[model_providers.*]`、模型设置与非托管 `[mcp_servers.*]`（不整文件改写 `config.toml`） |
-| **Hermes** | `%LOCALAPPDATA%/hermes/config.yaml` 下的 `mcp_servers.<name>`（结构化 YAML 块按条目投影，默认根与 `default` profile） | 其他非托管 `mcp_servers` 与其余 YAML 顶层配置（不经 `config-sync` 全文件同步 `config.yaml`） |
+| **Hermes** | `%LOCALAPPDATA%/hermes/config.yaml`（或指定 `-HermesProfile <name>` 时的 `%LOCALAPPDATA%/hermes/profiles/<name>/config.yaml`）下的 `mcp_servers.<name>`（结构化 YAML 块按条目投影） | 其他非托管 `mcp_servers` 与其余 YAML 顶层配置（不经 `config-sync` 全文件同步 `config.yaml`） |
 
 安全与回滚门禁：
 
@@ -573,29 +575,34 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 dashboard -Check
 主要功能：
 
 - **开发进展监控**：按中文分类汇总当前工作区改动与按需 Diff、读取 `STATUS.md` 待办与 `status/active/` 进行中任务、展示近期提交与 GitHub PR / CI（离线时优雅降级），并自动探测或手动加入 Swarm / Teamwork 协作看板。
-- **双端资产与状态总览**：汇总 Codex 环境记录、Codex Live Skills 漂移（`sync.skills`：`10/10 一致` / `待同步` / `需先构建`）、Codex 与 Antigravity 受管 `AGENTS.md`、Antigravity 自研与第三方插件、受管 MCP 分发状态，并提供按目录 mtime 缓存的可搜索技能浏览器（点击查看脱敏后的 `SKILL.md`）。前端轮询在页面隐藏（`visibilityState === "hidden"`）时暂停并在切回可见时立即刷新，按区块指纹跳过未变化 DOM 的重绘。
+- **三端资产与状态总览**：汇总 Codex 环境记录、Codex Live Skills 漂移（`sync.skills`：`10/10 一致` / `待同步` / `需先构建`）、三端受管规则（Codex/Antigravity `AGENTS.md` 与 Hermes `SOUL.md`）、Antigravity 自研与第三方插件、Hermes 共享技能与非内置插件只读清单（独立卡片 + Hermes Profile 下拉切换器，按 profile 缓存 `GET /api/sync-status?hermes_profile=<name>`）、受管 MCP 分发状态，并提供按目录 mtime 缓存的可搜索技能浏览器（支持“Hermes 共享技能”筛选与标签，点击查看脱敏后的 `SKILL.md`）。前端轮询在页面隐藏（`visibilityState === "hidden"`）时暂停并在切回可见时立即刷新，按区块指纹跳过未变化 DOM 的重绘。
 - **实时流式日志、安全取消与排障指令复制**：支持只读/本地构建类操作（`doctor`、`scan`、`build`、`antigravity build`、单项或并发全量测试），运行中任务通过增量流式管道实时输出日志到 `GET /api/jobs/<id>` 详情抽屉，并支持一键复制脱敏后的 AI 解释、复核提交或报错排查指令；所有运行中操作受全局单执行锁保护（并发请求返回 HTTP 409）。仅限运行中的只读/测试/预览任务（`action:*`、`preview:*`）可调用 `POST /api/jobs/<id>/cancel`（UI 显示“停止任务”）终止整棵子进程树并标记为 `cancelled`；写入类任务（`apply:*`）严格返回 HTTP `403` 禁止中途取消，以防本机状态半写。
 
 安全边界与写入门禁：
 
 - **仅限本机回环与 CSRF 防护**：服务端仅绑定 `127.0.0.1`（拒绝非回环主机），运行时状态 `server.json` 仅写入仓库下忽略的 `tmp/dashboard/`（拒绝符号链接/重解析点）。每次启动生成随机会话 Token（`X-Dashboard-Token`），所有 `POST` 请求必须同时通过 Token、`Host` 与 `Origin` 校验（不匹配返回 HTTP 403），前端所有文件严格禁止使用 `innerHTML` / `outerHTML` 插入非信任文本，API 响应与复制指令均对用户主目录与仓库绝对路径做脱敏处理。
-- **强制先预览后确认（DryRun -> Apply）**：所有写入本机的同步按钮（Codex 完整/仅技能同步、Antigravity 全局规则/插件部署、受管 MCP 同步）只能先触发 `-DryRun` 预览（其中 `codex-skills`、`antigravity-config` 与 `mcp` 消费结构化 `-Json` 输出）。预览成功后生成绑定当前 `git HEAD` 与受管工作区源码指纹、300 秒有效且原子单次消费的 `preview_id`；若出现 `blocked`、需重建插件包、当前已全部同步无变更或提交记录/受管源码指纹发生变化，Apply 按钮保持禁用或被后端拒绝。只有在预览无阻塞、存在待变更项且人工勾选确认框后，才允许执行对应的 `-Apply`，完成后自动刷新状态读回。
-- **高风险操作边界**：Git 提交/推送、`config push`（本机回抓）与 `-Retire`（删除旧技能）不提供面板一键写入，仍须在 AI 对话中审查后执行。
+- **强制先预览后确认（DryRun -> Apply）**：所有写入本机的同步按钮（Codex 完整/仅技能同步、Antigravity 全局规则/插件部署、Hermes `SOUL.md` 规则/共享技能同步、受管 MCP 同步）只能先触发 `-DryRun` 预览（其中 `codex-skills`、`antigravity-config`、`hermes-config`、`hermes-skills` 与 `mcp` 消费结构化 `-Json` 输出）。预览成功后生成绑定当前 `git HEAD`、受管工作区源码指纹（含 `hermes/`）与所选 `hermes_profile`、300 秒有效且原子单次消费的 `preview_id`；若出现 `blocked`、Hermes `not-installed`、需重建插件包、当前已全部同步无变更或提交记录/受管源码指纹/profile 发生变化，Apply 按钮保持禁用或被后端拒绝。只有在预览无阻塞、存在待变更项且人工勾选确认框后，才允许执行对应的 `-Apply`，完成后自动刷新状态读回。
+- **高风险操作边界**：Git 提交/推送、`config push`（本机回抓）、`-Retire`（删除旧技能）以及 Hermes 第三方非内置插件安装/启停不提供面板一键写入，仍须在 AI 对话或原生 CLI 中审查后执行。
 - 回归测试：`pwsh -NoProfile -File scripts/run-tests.ps1 -Suite dashboard`（或直接运行 `pwsh -NoProfile -File tests/dashboard.tests.ps1`）会同时执行 `tests/dashboard_server_test.py` 单元测试与隔离 PowerShell 集成测试。
 
 ---
 
-## 18. Hermes 共享技能（hermes-skills）
+## 18. Hermes 共享技能、多 Profile 与非内置插件（hermes-skills / hermes-plugins）
 
-`harness-source/hermes/skills.psd1`（`SchemaVersion = 1`、`Category = 'ai-agent-dotfiles'`）声明向 Hermes 部署的 8 个跨端共享技能：`brainstorming`、`git-review`、`meng-cmame-writing`、`multimodal-generation`、`paper-polish`、`session-learnings`、`verification-before-completion` 与 `writing-plans`（排除 `systematic-debugging` 与 `tool-scope`）。目标落点固定为 `%LOCALAPPDATA%\hermes\skills\ai-agent-dotfiles\`：
+`harness-source/hermes/skills.psd1`（`SchemaVersion = 1`、`Category = 'ai-agent-dotfiles'`）声明向 Hermes 部署的 8 个跨端共享技能：`brainstorming`、`git-review`、`meng-cmame-writing`、`multimodal-generation`、`paper-polish`、`session-learnings`、`verification-before-completion` 与 `writing-plans`（排除 `systematic-debugging` 与 `tool-scope`）。默认 profile 落点为 `%LOCALAPPDATA%\hermes\skills\ai-agent-dotfiles\`，显式指定 `-Profile <name>` 时落点为 `%LOCALAPPDATA%\hermes\profiles\<name>\skills\ai-agent-dotfiles\`：
 
 ```powershell
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes status
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes status -Profile <name>
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes deploy -DryRun
-pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes deploy -Apply
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes deploy -Profile <name> -Apply
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes plugins
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes plugins -Profile <name> -Json
 ```
 
-- **默认根与 fail-closed 保护**：仅针对默认 `%LOCALAPPDATA%\hermes` 与 `default` profile 运行。若设置了非默认 `HERMES_HOME`、`HERMES_DATA_DIR_SUFFIX`、非 `default` 的 `active_profile`、遇到 reparse point 或同级 `skills\` 下存在与受管技能同名的本地目录，状态报告 `blocked` 且 `-Apply` 拒绝写入；Hermes 尚未安装时，`status` 与 `-DryRun` 报告 `not-installed`，`-Apply` 拒绝创建假根目录。
-- **原子替换与状态记录**：部署按目录经同级 `.deploying-<name>` 暂存切换（排除 `CREATION-LOG.md`），先备份 `update`/`prune` 目标再写，并将归属记录写入 `%LOCALAPPDATA%\ai-agent-dotfiles.deploy\hermes\deployed-skills.json`。仅 `prune` 本工具记录过或 `-Retire` 显式点名的目录，未知目录原样保留。
+- **多 Profile 与 fail-closed 保护**：Hermes 专用入口（`hermes status|deploy|plugins`）使用 `-Profile <name>`，跨平台入口（`config`、`mcp`、`status`、`doctor`）使用 `-HermesProfile <name>`。省略参数时保持默认策略：仅针对 `default` 且若 `active_profile` 非 `default` 则 `blocked`；显式传入 `default` 或合法命名 profile（匹配 `^[a-z0-9][a-z0-9_-]{0,63}$` 且排除保留名 `hermes` / `test` / `tmp` / `root` / `sudo`）可覆写粘性 `active_profile`（对应原生 `hermes -p <name>`）。若检测到非默认 `HERMES_HOME`、`HERMES_DATA_DIR_SUFFIX`、reparse point、命名 profile 存在 `.deleted\<name>` 墓碑、缺少身份标记（`config.yaml`/`.env`/`SOUL.md`/`profile.yaml`/`auth.json`/`state.db`）或同级 `skills\` 下存在与受管技能同名的本地目录，状态报告 `blocked` 且 `-Apply` 拒绝写入；Hermes 根目录或指定命名 profile 不存在时，`status` 与 `-DryRun` 报告 `not-installed`，`-Apply` 绝不自动创建假根目录或新 profile。
+- **原子替换与分 Profile 状态隔离**：`hermes deploy` 按目录经同级 `.deploying-<name>` 暂存切换（排除 `CREATION-LOG.md`），先备份 `update`/`prune` 目标再写。`default` profile 归属记录保存在 `%LOCALAPPDATA%\ai-agent-dotfiles.deploy\hermes\deployed-skills.json`，命名 profile 隔离保存在 `...\hermes\profiles\<name>\deployed-skills.json` 与对应 `skill-backups\` 下。仅 `prune` 本工具记录过或 `-Retire` 显式点名的目录，未知目录原样保留。
+- **非内置插件只读追踪（`hermes plugins`）**：`harness-source/hermes/plugins.psd1`（`SchemaVersion = 1`、`Plugins = @(...)`，默认空数组以便按需声明）定义声明追踪的非内置 Hermes 插件清单；`scripts/hermes-plugins.ps1` 通过纯本地只读文件系统扫描 `plugins/`（含二级分类目录如 `plugins/model-providers/`）、`.install-metadata.json` / `.git` 来源信息及 `config.yaml` 中 `plugins.enabled`/`plugins.disabled` 字段（零网络请求、不调用原生 `hermes` CLI、不暴露 `config.yaml` 密钥与本机绝对路径），逐项报告 `unchanged` / `missing` / `different` / `blocked` / `untracked`。`hermes plugins` 严格只读（拒绝 `-DryRun` / `-Apply`），第三方插件安装与启停继续由原生 `hermes plugins ...` 命令手动完成。
 - **独立授权边界**：`deploy.ps1`（`sync` / `env deploy`）与 `AGENTS.md` Skill rules 10 保持 Codex-only，不自动部署 Hermes；每次 `hermes deploy -Apply` 须在审阅当前完整 `-DryRun` 后取得所有者授权。
+- **回归测试**：`pwsh -NoProfile -File tests/hermes-skills.tests.ps1` 与 `pwsh -NoProfile -File tests/hermes-plugins.tests.ps1`。
 - **回归测试**：`pwsh -NoProfile -File tests/hermes-skills.tests.ps1`。
