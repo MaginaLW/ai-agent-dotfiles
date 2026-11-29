@@ -7,7 +7,7 @@
 - **基础与日常同步：** [1. 项目目的](#1-项目目的) · [2. 当前管理范围](#2-当前管理范围) · [3. 目录说明](#3-目录说明) · [4. 日常同步流程](#4-日常同步流程)（[部署后复核](#部署后的只读复核)）
 - **Skills 与维护：** [5. 修改已有 skill](#5-修改已有-skill-的流程) · [6. 新增 skill](#6-新增-skill-的流程) · [7. Codex `.system`](#7-codex-system-规则) · [8. 备份与恢复](#8-备份与恢复) · [9. 常见问题](#9-常见问题) · [10. 检查与 CI](#10-检查与-ci)
 - **配置、环境与工具：** [11. Harness 配置同步](#11-harness-配置同步config-sync) · [12. Project Harness Profiles](#12-project-harness-profiles) · [13. Harness Environments](#13-harness-environments) · [14. 统一 CLI](#14-统一-cli)
-- **Antigravity、Hermes、MCP 与监控台：** [15. Antigravity 插件](#15-antigravity-插件) · [16. 受管 MCP 分发](#16-受管-mcp-分发mcp-sync) · [17. 本地可视化监控台](#17-本地可视化监控台dashboard) · [18. Hermes 共享技能](#18-hermes-共享技能hermes-skills)
+- **Antigravity、Hermes、MCP 与监控台：** [15. Antigravity 插件](#15-antigravity-插件) · [16. 受管 MCP 分发](#16-受管-mcp-分发mcp-sync) · [17. 本地可视化监控台](#17-本地可视化监控台dashboard) · [18. Hermes 共享技能、多 Profile 与非内置插件](#18-hermes-共享技能多-profile-与非内置插件hermes-skills--hermes-plugins)
 
 ## 1. 项目目的
 
@@ -41,7 +41,7 @@
 | `codex/skills/` | 构建生成的 Codex 技能目录，Git 忽略，勿手改 |
 | `manifests/managed-skills.codex.txt` | Codex 受管技能名单，由 build 刷新 |
 | `manifests/whitelist.psd1` | config-sync 的 Push/Pull items 与 ExcludedItems（§11） |
-| `harness-source/` | 环境定义 `envs/`（§13）、profile/component 源（§12）、Antigravity 插件清单（§15）、Hermes 技能清单 `hermes/skills.psd1`（§18）与受管 MCP 注册表 `mcp/servers.psd1`（§16） |
+| `harness-source/` | 环境定义 `envs/`（§13）、profile/component 源（§12）、Antigravity 插件清单（§15）、Hermes 技能与非内置插件清单 `hermes/skills.psd1` / `hermes/plugins.psd1`（§18）与受管 MCP 注册表 `mcp/servers.psd1`（§16） |
 | `.agent-harness/profile.psd1` | 当前项目的 profile 声明（§12） |
 | `.agent-harness/generated/` | 项目本地 profile 生成物，Git-ignored，可重建 |
 | `tools/gitleaks/` | pinned gitleaks 的版本、下载地址与校验锁 |
@@ -605,4 +605,3 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes plugins -Profile <name> 
 - **非内置插件只读追踪（`hermes plugins`）**：`harness-source/hermes/plugins.psd1`（`SchemaVersion = 1`、`Plugins = @(...)`，默认空数组以便按需声明）定义声明追踪的非内置 Hermes 插件清单；`scripts/hermes-plugins.ps1` 通过纯本地只读文件系统扫描 `plugins/`（含二级分类目录如 `plugins/model-providers/`）、`.install-metadata.json` / `.git` 来源信息及 `config.yaml` 中 `plugins.enabled`/`plugins.disabled` 字段（零网络请求、不调用原生 `hermes` CLI、不暴露 `config.yaml` 密钥与本机绝对路径），逐项报告 `unchanged` / `missing` / `different` / `blocked` / `untracked`。`hermes plugins` 严格只读（拒绝 `-DryRun` / `-Apply`），第三方插件安装与启停继续由原生 `hermes plugins ...` 命令手动完成。
 - **独立授权边界**：`deploy.ps1`（`sync` / `env deploy`）与 `AGENTS.md` Skill rules 10 保持 Codex-only，不自动部署 Hermes；每次 `hermes deploy -Apply` 须在审阅当前完整 `-DryRun` 后取得所有者授权。
 - **回归测试**：`pwsh -NoProfile -File tests/hermes-skills.tests.ps1` 与 `pwsh -NoProfile -File tests/hermes-plugins.tests.ps1`。
-- **回归测试**：`pwsh -NoProfile -File tests/hermes-skills.tests.ps1`。
