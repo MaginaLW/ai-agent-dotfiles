@@ -28,7 +28,7 @@ try {
     if ($output -notmatch 'Deploy blockers: 1' -or $output -notmatch 'Inspect both roots and decide' -or $output -notmatch 'Doctor result: PASS with warnings') { throw 'doctor did not distinguish a deployment blocker while preserving the warning/exit contract' }
     if ($output -match 'Zcode live root') { throw 'doctor still probed retired Zcode live root' }
     $coreScripts = @(
-        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-skills.ps1', 'mcp-sync.ps1',
+        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-common.ps1', 'hermes-skills.ps1', 'hermes-plugins.ps1', 'mcp-sync.ps1',
         'config-status.ps1', 'config-pull.ps1', 'config-push.ps1',
         'deploy.ps1', 'deploy-skills.ps1', 'build-skills.ps1', 'dashboard.ps1', 'scan-secrets.ps1'
     )
@@ -85,7 +85,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts/hermes-common.ps1') -Destination (Join-Path $cleanRepo 'scripts/hermes-common.ps1')
 
     $dummyScripts = @(
-        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-skills.ps1', 'mcp-sync.ps1',
+        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-skills.ps1', 'hermes-plugins.ps1', 'mcp-sync.ps1',
         'config-status.ps1', 'config-pull.ps1', 'config-push.ps1',
         'deploy.ps1', 'deploy-skills.ps1', 'build-skills.ps1', 'dashboard.ps1'
     )

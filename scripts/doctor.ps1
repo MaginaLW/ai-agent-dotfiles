@@ -71,7 +71,9 @@ Write-Section 'Required scripts'
 $requiredScripts = @(
     'agent-dotfiles',
     'antigravity-plugins',
+    'hermes-common',
     'hermes-skills',
+    'hermes-plugins',
     'mcp-sync',
     'config-status',
     'config-pull',
