@@ -24,6 +24,7 @@ const state = {
   currentPreviewJob: null,
   skillFilter: "all",
   skillSearch: "",
+  hermesProfile: "",
   toastTimer: null,
   lastHandledPreviewJobId: null
 };
@@ -33,6 +34,8 @@ const TARGET_LABELS = {
   "codex-skills": "Codex 仅技能同步",
   "antigravity-config": "Antigravity 全局规则同步",
   "antigravity-plugin": "Antigravity 插件部署",
+  "hermes-config": "Hermes SOUL.md 规则同步",
+  "hermes-skills": "Hermes 共享技能同步",
   "mcp": "受管 MCP 同步"
 };
 
@@ -226,7 +229,7 @@ function renderHeaderAndKpis() {
     byId("kpiSyncBadge").className = "badge";
     byId("kpiSyncBadge").textContent = "查询中";
     byId("kpiSyncValue").textContent = "待读取";
-    byId("kpiSyncSub").textContent = "正在查询双端同步状态…";
+    byId("kpiSyncSub").textContent = "正在查询三端同步状态…";
   } else {
     const lvl = sync.summary_level || (sync.ok ? "ok" : "error");
     kpiSync.className = "kpi-card level-" + (lvl === "ok" ? "ok" : (lvl === "warn" ? "warn" : "error"));
@@ -244,7 +247,7 @@ function renderHeaderAndKpis() {
       kpiVal = envName + " · 需先构建";
     }
     byId("kpiSyncValue").textContent = kpiVal;
-    byId("kpiSyncSub").textContent = sync.summary_zh || sync.error || "已获取本机双端状态";
+    byId("kpiSyncSub").textContent = sync.summary_zh || sync.error || "已获取本机三端状态";
   }
 
   // KPI 2: Workspace Dirty
@@ -359,7 +362,7 @@ function renderAttention() {
       const btn = el("button", item.action_label || "去预览同步", "sm primary");
       btn.onclick = () => {
         if (item.target) {
-          triggerPreview(item.target, item.environment || byId("syncEnvSelect").value);
+          triggerPreview(item.target, item.environment || byId("syncEnvSelect").value, item.hermes_profile || state.hermesProfile);
         } else {
           byId("sec-actions").scrollIntoView({ behavior: "smooth" });
         }
@@ -634,9 +637,33 @@ function normalizeItems(obj, keys) {
   return [];
 }
 
+function configStatusZh(st) {
+  if (st === "in-sync") return "已对齐";
+  if (st === "differs") return "存在差异";
+  if (st === "repo-only") return "仅仓库存在";
+  if (st === "home-only") return "仅本机存在";
+  if (st === "not-installed") return "未安装（忽略）";
+  if (st === "blocked") return "受阻";
+  return st || "未知";
+}
+
+function syncActionZh(act) {
+  if (act === "unchanged") return "已对齐";
+  if (act === "add") return "新增";
+  if (act === "update") return "更新";
+  if (act === "install") return "新增安装";
+  if (act === "prune") return "清理移除";
+  if (act === "not-installed") return "未安装（忽略）";
+  if (act === "blocked") return "受阻";
+  if (act === "missing") return "缺失";
+  if (act === "different") return "存在差异";
+  if (act === "untracked") return "未追踪";
+  return act || "未知";
+}
+
 function renderSyncSection() {
   const sync = state.syncStatus;
-  if (!shouldRenderSection("syncSection", sync)) return;
+  if (!shouldRenderSection("syncSection", { sync, hermesProfile: state.hermesProfile })) return;
 
   const grid = byId("syncCardsGrid");
   grid.replaceChildren();
@@ -645,7 +672,7 @@ function renderSyncSection() {
   if (!sync) {
     byId("syncSummaryBadge").className = "badge";
     byId("syncSummaryBadge").textContent = "加载中";
-    byId("rawSyncJson").textContent = "正在加载双端状态…";
+    byId("rawSyncJson").textContent = "正在加载三端状态…";
     return;
   }
 
@@ -706,28 +733,41 @@ function renderSyncSection() {
   }
   grid.append(renderSyncAssetCard("Codex 环境与技能", card1Badge, card1Lvl, envLines));
 
-  // Card 2: Global Rules (Codex & Antigravity)
+  // Card 2: Global Rules (Codex / Antigravity / Hermes)
   const cfg = sync.config || {};
   const cfgItems = normalizeItems(cfg, ["items", "Items"]);
   let cfgInSync = 0;
   let cfgDiff = 0;
+  let cfgBlocked = 0;
+  let cfgNotInstalled = 0;
   const cfgLines = [];
   if (cfgItems.length) {
     for (const it of cfgItems) {
       const st = it.status || it.Status || "";
       if (st === "in-sync") cfgInSync++;
+      else if (st === "not-installed") cfgNotInstalled++;
+      else if (st === "home-only") {
+        // Local-only files are preserved and not drift.
+      } else if (st === "blocked") cfgBlocked++;
       else cfgDiff++;
       const plat = it.platform || it.Platform || "";
       const name = it.item || it.Item || "规则";
-      cfgLines.push(plat + " · " + name + "：" + (it.status_zh || st || "未知"));
+      cfgLines.push(plat + " · " + name + "：" + (it.status_zh || configStatusZh(st)));
     }
   } else if (cfg.summary_zh || cfg.error || cfg.Error) {
     cfgLines.push(cfg.summary_zh || cfg.error || cfg.Error);
   } else {
     cfgLines.push("暂无受管全局规则明细");
   }
-  const cfgLvl = (cfg.error || cfg.Error) ? "error" : (cfgDiff > 0 ? "warn" : "ok");
-  grid.append(renderSyncAssetCard("全局规则与提示词", cfgDiff > 0 ? (cfgDiff + " 项有差异") : ("已同步 " + cfgInSync + " 项"), cfgLvl, cfgLines.slice(0, 4)));
+  const cfgLvl = (cfg.error || cfg.Error || cfgBlocked > 0) ? "error" : (cfgDiff > 0 ? "warn" : "ok");
+  const cfgBadge = (cfg.error || cfg.Error)
+    ? "异常"
+    : (cfgBlocked > 0
+      ? (cfgBlocked + " 项受阻")
+      : (cfgDiff > 0
+        ? (cfgDiff + " 项有差异")
+        : (cfgInSync > 0 ? ("已同步 " + cfgInSync + " 项") : (cfgNotInstalled > 0 ? "未安装" : "已对齐"))));
+  grid.append(renderSyncAssetCard("全局规则与提示词", cfgBadge, cfgLvl, cfgLines.slice(0, 6)));
 
   // Card 3: Antigravity Plugins
   const ag = sync.antigravity || {};
@@ -755,8 +795,8 @@ function renderSyncSection() {
     for (const it of mcpItems) {
       const act = it.action || it.Action || "unknown";
       if (act === "blocked") mcpBlocked++;
-      else if (act !== "unchanged") mcpPending++;
-      mcpLines.push((it.server || it.Server || "mcp") + " → " + (it.platform || it.Platform || "") + "：" + (it.action_zh || act));
+      else if (act !== "unchanged" && act !== "not-installed") mcpPending++;
+      mcpLines.push((it.server || it.Server || "mcp") + " → " + (it.platform || it.Platform || "") + "：" + (it.action_zh || syncActionZh(act)));
     }
   } else if (mcpObj.error || mcpObj.Error) {
     mcpLines.push("错误：" + (mcpObj.error || mcpObj.Error));
@@ -764,7 +804,131 @@ function renderSyncSection() {
     mcpLines.push("暂无受管 MCP 投影项");
   }
   const mcpLvl = (mcpObj.error || mcpObj.Error || mcpBlocked > 0) ? "error" : (mcpPending > 0 ? "warn" : "ok");
-  grid.append(renderSyncAssetCard("受管 MCP 服务器", mcpBlocked > 0 ? "被阻塞" : (mcpPending > 0 ? "待同步" : "已对齐"), mcpLvl, mcpLines.slice(0, 4)));
+  grid.append(renderSyncAssetCard("受管 MCP 服务器", mcpBlocked > 0 ? "被阻塞" : (mcpPending > 0 ? "待同步" : "已对齐"), mcpLvl, mcpLines.slice(0, 6)));
+
+  // Card 5: Hermes Rules, Shared Skills & Non-Bundled Plugins
+  const hermes = sync.hermes || {};
+  const hp = sync.hermes_plugins || {};
+  const hermesCfgItems = cfgItems.filter(it => (it.platform || it.Platform) === "Hermes");
+  let hCfgBlocked = false;
+  let hCfgDiff = false;
+  let hCfgNotInstalled = false;
+  const hCfgNotes = [];
+  for (const it of hermesCfgItems) {
+    const st = it.status || it.Status || "";
+    const detail = it.detail || it.Detail || "";
+    if (st === "blocked") hCfgBlocked = true;
+    else if (st === "differs" || st === "repo-only") hCfgDiff = true;
+    else if (st === "not-installed") hCfgNotInstalled = true;
+    hCfgNotes.push((it.item || it.Item || "SOUL.md") + "：" + configStatusZh(st) + (detail ? ("（" + detail + "）") : ""));
+  }
+
+  const hState = hermes.state || "unavailable";
+  const hBlocked = Boolean(hermes.error) || hState === "error" || hState === "blocked" || Number(hermes.blocked_count || 0) > 0;
+  const hDrift = hState === "checked" && Number(hermes.pending_count || 0) > 0;
+
+  const hpState = hp.state || "unavailable";
+  const hpSummary = hp.summary && typeof hp.summary === "object" ? hp.summary : null;
+  const hpItems = Array.isArray(hp.items) ? hp.items : [];
+  const hpBlockedCount = hpSummary ? Number(hpSummary.blocked || 0) : hpItems.filter(p => (p.Action || p.action) === "blocked").length;
+  const hpDriftCount = hpSummary
+    ? (Number(hpSummary.missing || 0) + Number(hpSummary.different || 0))
+    : hpItems.filter(p => ["missing", "different"].includes(p.Action || p.action)).length;
+  const hpBlocked = Boolean(hp.error) || hpState === "error" || hpState === "blocked" || hpBlockedCount > 0;
+  const hpDrift = hpState === "checked" && hpDriftCount > 0;
+
+  let card5Lvl = "ok";
+  let card5Badge = "已对齐";
+  if (hCfgBlocked || hBlocked || hpBlocked) {
+    card5Lvl = "error";
+    card5Badge = (hermes.error || hp.error) ? "异常" : "受阻";
+  } else if (hCfgDiff || hDrift || hpDrift) {
+    card5Lvl = "warn";
+    card5Badge = "待同步";
+  } else if (hState === "not-installed" && (!hermesCfgItems.length || hCfgNotInstalled)) {
+    card5Lvl = "info";
+    card5Badge = "未安装";
+  } else if (hState === "unavailable" && hpState === "unavailable" && !hermesCfgItems.length) {
+    card5Lvl = "info";
+    card5Badge = "不可用";
+  }
+
+  const card5 = el("div", null, "subpanel stack hermes-card");
+  card5.style.gap = "8px";
+  const card5Top = el("div", null, "bar");
+  card5Top.append(el("h3", "Hermes 规则、技能与非内置插件"), levelBadge(card5Lvl, card5Badge));
+  card5.append(card5Top);
+
+  // Profile selector populated from sync.hermes.available_profiles
+  const profileRow = el("label", null, "hermes-profile-row");
+  profileRow.append(el("small", "配置档案 (Profile)"));
+  const profileSelect = document.createElement("select");
+  profileSelect.id = "hermesProfileSelect";
+  profileSelect.setAttribute("aria-label", "选择 Hermes 配置档案");
+  profileSelect.add(new Option("default（默认保护）", ""));
+  const availProfiles = Array.isArray(hermes.available_profiles) && hermes.available_profiles.length
+    ? hermes.available_profiles
+    : (Array.isArray(hp.available_profiles) ? hp.available_profiles : []);
+  const addedProfiles = new Set([""]);
+  for (const prof of availProfiles) {
+    if (typeof prof !== "string" || !prof.trim() || addedProfiles.has(prof)) continue;
+    addedProfiles.add(prof);
+    const label = prof === "default" ? "default（显式指定）" : prof;
+    profileSelect.add(new Option(label, prof));
+  }
+  if (state.hermesProfile && !addedProfiles.has(state.hermesProfile)) {
+    addedProfiles.add(state.hermesProfile);
+    profileSelect.add(new Option(state.hermesProfile, state.hermesProfile));
+  }
+  profileSelect.value = state.hermesProfile;
+  profileSelect.onchange = () => {
+    state.hermesProfile = profileSelect.value;
+    refreshSyncStatus(true);
+  };
+  profileRow.append(profileSelect);
+  if (hermes.active_profile) {
+    profileRow.append(el("span", "active: " + hermes.active_profile, "badge mono"));
+  }
+  card5.append(profileRow);
+
+  const card5Body = el("div", null, "stack");
+  card5Body.style.gap = "4px";
+  card5Body.append(el("small", "SOUL.md 规则：" + (hCfgNotes.length ? hCfgNotes.join("；") : "暂无状态")));
+  card5Body.append(el("small", "共享技能：" + (hermes.summary_zh || hState)));
+  if (hermes.live_root) {
+    card5Body.append(el("small", "技能目录：" + hermes.live_root, "mono"));
+  }
+  card5Body.append(el("small", "非内置插件：" + (hp.summary_zh || hpState)));
+  if (hpItems.length) {
+    const plugPreview = hpItems.slice(0, 4).map(p => {
+      const pName = p.Name || p.name || "unknown";
+      const pVer = p.Version || p.version || "";
+      const pAct = p.Action || p.action || "unknown";
+      const pProv = p.Provenance || p.provenance || "";
+      const pEnabled = p.Enabled != null ? p.Enabled : p.enabled;
+      const flags = [syncActionZh(pAct)];
+      if (pProv) flags.push(pProv);
+      if (pEnabled === false) flags.push("禁用");
+      return pName + (pVer ? (" v" + pVer) : "") + " [" + flags.join("/") + "]";
+    }).join("、");
+    card5Body.append(el("small", "插件清单：" + plugPreview + (hpItems.length > 4 ? (" 等共 " + hpItems.length + " 项") : "")));
+  }
+  card5.append(card5Body);
+
+  const card5Actions = el("div", null, "row hermes-card-actions");
+  const hermesCfgBtn = el("button", "预览 SOUL.md 规则同步", "sm js-preview-btn");
+  hermesCfgBtn.type = "button";
+  hermesCfgBtn.dataset.target = "hermes-config";
+  hermesCfgBtn.onclick = () => triggerPreview("hermes-config", byId("syncEnvSelect").value, state.hermesProfile);
+
+  const hermesSkillsBtn = el("button", "预览 Hermes 共享技能同步", "sm js-preview-btn");
+  hermesSkillsBtn.type = "button";
+  hermesSkillsBtn.dataset.target = "hermes-skills";
+  hermesSkillsBtn.onclick = () => triggerPreview("hermes-skills", byId("syncEnvSelect").value, state.hermesProfile);
+
+  card5Actions.append(hermesCfgBtn, hermesSkillsBtn);
+  card5.append(card5Actions);
+  grid.append(card5);
 
   if (sync.raw_sanitized != null) {
     byId("rawSyncJson").textContent = typeof sync.raw_sanitized === "string"
@@ -773,6 +937,7 @@ function renderSyncSection() {
   } else {
     byId("rawSyncJson").textContent = JSON.stringify(sync, null, 2);
   }
+  updateActionDisabledState();
 }
 
 function renderSkillsBrowser() {
@@ -796,8 +961,17 @@ function renderSkillsBrowser() {
     if (state.skillFilter === "codex-only" && sk.scope !== "codex-only") return false;
     if (state.skillFilter === "work" && !(sk.in_envs || []).includes("work")) return false;
     if (state.skillFilter === "antigravity" && !sk.in_antigravity_plugin) return false;
+    if (state.skillFilter === "hermes" && !sk.in_hermes_skills) return false;
     if (!q) return true;
-    const hay = [sk.name, sk.scope_zh, sk.description, sk.path, ...(sk.in_envs || [])].join(" ").toLowerCase();
+    const hay = [
+      sk.name,
+      sk.scope_zh,
+      sk.description,
+      sk.path,
+      sk.in_antigravity_plugin ? "antigravity" : "",
+      sk.in_hermes_skills ? "hermes" : "",
+      ...(sk.in_envs || [])
+    ].join(" ").toLowerCase();
     return hay.includes(q);
   });
 
@@ -819,6 +993,9 @@ function renderSkillsBrowser() {
     }
     if (sk.in_antigravity_plugin) {
       tags.append(el("span", "Antigravity 插件", "badge ok"));
+    }
+    if (sk.in_hermes_skills) {
+      tags.append(el("span", "Hermes 共享技能", "badge info"));
     }
     card.append(tags);
     card.append(el("p", sk.description || "暂无描述", "skill-desc"));
@@ -1044,7 +1221,11 @@ function openPreviewModal(job) {
   const preview = job.preview || {};
   const targetLabel = TARGET_LABELS[preview.target] || preview.target || job.label_zh || "同步预览";
   byId("previewModalTitle").textContent = "同步预览：" + targetLabel;
+  const profileMeta = (preview.target === "hermes-config" || preview.target === "hermes-skills" || preview.hermes_profile)
+    ? ("Hermes Profile " + (preview.hermes_profile || "default") + " · ")
+    : "";
   byId("previewModalMeta").textContent = (preview.environment ? ("环境 " + preview.environment + " · ") : "")
+    + profileMeta
     + (preview.repo_head_sha ? ("基线 " + String(preview.repo_head_sha).slice(0, 8) + " · ") : "")
     + (job.summary_zh || "");
 
@@ -1080,7 +1261,9 @@ function openPreviewModal(job) {
       const tr = document.createElement("tr");
       const act = it.action || "";
       const tdAct = document.createElement("td");
-      const lvl = act === "blocked" || act === "prune" ? "error" : (act === "unchanged" ? "ok" : "warn");
+      const lvl = act === "blocked" || act === "prune"
+        ? "error"
+        : (act === "unchanged" ? "ok" : (act === "not-installed" ? "info" : "warn"));
       tdAct.append(levelBadge(lvl, it.action_zh || act || "变更"));
       tr.append(tdAct, el("td", it.name || "--", "mono"), el("td", it.detail || ""));
       tbody.append(tr);
@@ -1158,7 +1341,7 @@ async function pollActiveJob(jobId) {
       state.lastHandledPreviewJobId = job.id;
       openPreviewModal(job);
     } else if (typeof job.kind === "string" && job.kind.startsWith("apply:")) {
-      showToast(job.status === "succeeded" ? "写入完成，正在刷新双端状态…" : "写入失败，请查看执行日志");
+      showToast(job.status === "succeeded" ? "写入完成，正在刷新三端状态…" : "写入失败，请查看执行日志");
       await refreshSyncStatus(true);
     } else {
       showToast((job.label_zh || "任务") + (job.status === "succeeded" ? " 执行完成" : " 执行失败"));
@@ -1190,13 +1373,18 @@ async function triggerAction(action, extra) {
   }
 }
 
-async function triggerPreview(target, environment) {
+async function triggerPreview(target, environment, hermesProfile) {
   if (isJobBusy()) {
     showToast("已有任务正在执行，请等待完成");
     return;
   }
   try {
-    const res = await apiPost("/api/sync/preview", { target, environment });
+    const payload = { target, environment };
+    const profile = typeof hermesProfile === "string" ? hermesProfile : "";
+    if (profile && (target === "hermes-config" || target === "hermes-skills" || target === "mcp")) {
+      payload.hermes_profile = profile;
+    }
+    const res = await apiPost("/api/sync/preview", payload);
     const job = res.job;
     if (job && job.id) {
       state.jobDetails.set(job.id, job);
@@ -1261,7 +1449,11 @@ async function refreshOverview() {
 
 async function refreshSyncStatus(force, syncOverview = force) {
   try {
-    const data = await apiGet("/api/sync-status" + (force ? "?refresh=1" : ""));
+    const params = new URLSearchParams();
+    if (force) params.set("refresh", "1");
+    if (state.hermesProfile) params.set("hermes_profile", state.hermesProfile);
+    const qs = params.toString();
+    const data = await apiGet("/api/sync-status" + (qs ? ("?" + qs) : ""));
     state.syncStatus = data;
     renderHeaderAndKpis();
     renderAttention();
@@ -1412,7 +1604,7 @@ for (const btn of document.querySelectorAll(".js-action-btn")) {
 }
 
 for (const btn of document.querySelectorAll(".js-preview-btn")) {
-  btn.onclick = () => triggerPreview(btn.dataset.target, byId("syncEnvSelect").value);
+  btn.onclick = () => triggerPreview(btn.dataset.target, byId("syncEnvSelect").value, state.hermesProfile);
 }
 
 byId("previewConfirmCheckbox").onchange = syncApplyButtonState;
@@ -1425,6 +1617,7 @@ byId("copyPreviewToAiBtn").onclick = () => {
   const prompt = "请帮我评估以下同步预览结果，判断是否安全可执行 Apply：\n目标："
     + (TARGET_LABELS[preview.target] || preview.target || job.label_zh)
     + (preview.environment ? ("（环境：" + preview.environment + "）") : "")
+    + (preview.hermes_profile ? ("（Hermes Profile：" + preview.hermes_profile + "）") : "")
     + "\n摘要：" + (job.summary_zh || preview.summary_zh || "")
     + "\n变更清单：\n" + (lines.join("\n") || "（无逐项条目）")
     + "\n\n原始脱敏日志：\n" + (job.output_sanitized || "");
