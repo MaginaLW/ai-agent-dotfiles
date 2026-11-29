@@ -45,6 +45,7 @@ param(
     [string] $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
     [string] $HomeRoot = $env:USERPROFILE,
     [string[]] $Platform = @('Codex'),
+    [string] $HermesProfile,
     [string] $BackupRoot = (Join-Path $env:USERPROFILE '.ai-agent-dotfiles-backups'),
     [switch] $SkipSecretScan,
     [switch] $Json
@@ -63,22 +64,32 @@ if ($Json -and $Apply) {
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $Platform = Resolve-ConfigPlatforms -Values $Platform
 $BackupRoot = Resolve-ConfigBackupRoot -RepoRoot $RepoRoot -BackupRoot $BackupRoot
+$hermesProfileExplicit = $PSBoundParameters.ContainsKey('HermesProfile')
+if ($hermesProfileExplicit) {
+    Assert-HermesProfileSelector -Profile $HermesProfile
+}
+$effectiveHermesProfile = if ($hermesProfileExplicit) { $HermesProfile } else { 'default' }
 
 function Get-ConfigPullPlan {
     $plan = [System.Collections.Generic.List[object]]::new()
     foreach ($target in (Get-ConfigTargets -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -ItemKeys 'PullItems')) {
+        $targetHomeRoot = $target.HomeRoot
         if ($target.Name -ceq 'Hermes') {
-            $hermesState = Get-ConfigHermesRootState -HomeRoot $HomeRoot
+            $hermesState = Get-ConfigHermesRootState -HomeRoot $HomeRoot -HermesProfile $HermesProfile -ExplicitProfile:$hermesProfileExplicit
             if ($hermesState.Blocked) {
                 throw "Hermes config pull blocked ($($hermesState.Reason))."
             }
             if (-not $hermesState.Installed) {
+                if ($hermesState.Reason -ceq 'hermes-profile-not-found') {
+                    throw "Hermes profile '$($hermesState.Profile)' is not installed (hermes-profile-not-found); refusing to create it."
+                }
                 throw 'Hermes is not installed at default home (AppData/Local/hermes); refusing to create it.'
             }
+            $targetHomeRoot = $hermesState.Path
         }
         foreach ($item in $target.Items) {
             $repoItem = Join-Path $target.RepoRoot $item
-            $homeItem = Join-Path $target.HomeRoot $item
+            $homeItem = Join-Path $targetHomeRoot $item
             if (-not (Test-Path -LiteralPath $repoItem)) { continue }
             $blockSpec = Get-ManagedAgentsBlockSpec -Platform $target.Name -Item $item
             if ($null -ne $blockSpec) {
@@ -144,11 +155,17 @@ if ($Json) {
         Summary       = $summary
         Items         = $items.ToArray()
     }
+    if ('Hermes' -cin $Platform) {
+        $report['HermesProfile'] = $effectiveHermesProfile
+    }
     ConvertTo-Json -InputObject $report -Depth 10
     return
 }
 
 Write-Host "config-pull (repo -> $HomeRoot)  scope: $($Platform -join ', ')" -ForegroundColor Cyan
+if (('Hermes' -cin $Platform) -and ($effectiveHermesProfile -cne 'default')) {
+    Write-Host "Hermes profile: $effectiveHermesProfile" -ForegroundColor Cyan
+}
 foreach ($managedLabel in @('Codex/AGENTS.md', 'Antigravity/AGENTS.md', 'Hermes/SOUL.md')) {
     if (@($plan | Where-Object { $_.Rel -eq $managedLabel }).Count -gt 0) {
         Write-Host "Only the managed block in $managedLabel will be updated; content outside it is preserved." -ForegroundColor Yellow
@@ -178,7 +195,10 @@ $overwrites = @($plan | Where-Object { $_.Action -eq 'update' })
 if ($overwrites.Count -gt 0) {
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     foreach ($op in $overwrites) {
-        $rel = $op.Dst.Substring($HomeRoot.Length).TrimStart('\', '/')
+        $rel = [IO.Path]::GetRelativePath($HomeRoot, $op.Dst)
+        if ([IO.Path]::IsPathRooted($rel) -or $rel.StartsWith('..')) {
+            throw "Backup target escapes HomeRoot: $($op.Rel)"
+        }
         $bak = Join-Path $backupDir $rel
         New-Item -ItemType Directory -Path (Split-Path -Parent $bak) -Force | Out-Null
         Copy-Item -LiteralPath $op.Dst -Destination $bak -Force
@@ -240,7 +260,7 @@ catch {
         $op = $attempted[$i]
         try {
             if ($op.Action -eq 'update') {
-                $rel = $op.Dst.Substring($HomeRoot.Length).TrimStart('\', '/')
+                $rel = [IO.Path]::GetRelativePath($HomeRoot, $op.Dst)
                 Copy-Item -LiteralPath (Join-Path $backupDir $rel) -Destination $op.Dst -Force
             }
             elseif (Test-Path -LiteralPath $op.Dst -PathType Leaf) {

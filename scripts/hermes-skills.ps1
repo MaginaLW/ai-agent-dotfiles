@@ -17,6 +17,7 @@ param(
     [switch] $Apply,
     [switch] $DryRun,
     [string[]] $Retire = @(),
+    [string] $Profile,
     [string] $RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string] $HomeRoot = [Environment]::GetFolderPath('UserProfile'),
     [string] $StateRoot = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ai-agent-dotfiles.deploy\hermes'),
@@ -30,10 +31,32 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
 . (Join-Path $PSScriptRoot 'skills-common.ps1')
+. (Join-Path $PSScriptRoot 'hermes-common.ps1')
 
 $script:HermesSkillsLiveRootLabel = '%LOCALAPPDATA%/hermes/skills/ai-agent-dotfiles'
 $script:HermesSkillsCategory = 'ai-agent-dotfiles'
 $script:HermesSkillsSkippedSiblings = @('ai-agent-dotfiles', '.hub', '.locks', '.archive', '.curator_backups', '.git')
+
+function Resolve-HermesSkillsProfileStateRoot {
+    param(
+        [Parameter(Mandatory)] [string] $StateRoot,
+        [Parameter(Mandatory)] [string] $Profile
+    )
+
+    Assert-PlainPathNoReparse -Path $StateRoot -AllowMissing
+    if (Test-Path -LiteralPath $StateRoot -PathType Leaf) {
+        throw 'state-root-not-directory: choose a directory for -StateRoot.'
+    }
+    if ($Profile -ceq 'default') {
+        return $StateRoot
+    }
+    $profilesStateDir = Join-Path $StateRoot 'profiles'
+    Assert-PlainPathNoReparse -Path $profilesStateDir -AllowMissing
+    if (Test-Path -LiteralPath $profilesStateDir -PathType Leaf) {
+        throw 'state-root-not-directory: choose a directory for -StateRoot.'
+    }
+    return (Join-Path $profilesStateDir $Profile)
+}
 
 function Get-HermesSkillsManifest {
     param([Parameter(Mandatory)] [string] $RepoRoot)
@@ -288,170 +311,59 @@ function Find-HermesSkillsSiblingCollisions {
 }
 
 function Test-HermesSkillsHomeGuard {
-    param([Parameter(Mandatory)] [string] $HomeRoot)
+    param(
+        [Parameter(Mandatory)] [string] $HomeRoot,
+        [AllowNull()] [AllowEmptyString()] [string] $Profile,
+        [switch] $ExplicitProfile
+    )
 
-    $hermesRoot = Join-Path $HomeRoot 'AppData\Local\hermes'
+    $ctx = Resolve-HermesProfileContext -HomeRoot $HomeRoot -Profile $Profile -ExplicitProfile:$ExplicitProfile
+    $hermesRoot = $ctx.ProfileRoot
     $skillsParent = Join-Path $hermesRoot 'skills'
     $liveRoot = Join-Path $skillsParent $script:HermesSkillsCategory
+    $liveRootLabel = "$($ctx.RelativeRootLabel)/skills/$($script:HermesSkillsCategory)"
 
-    $hermesHomeEnv = [Environment]::GetEnvironmentVariable('HERMES_HOME')
-    if (-not [string]::IsNullOrEmpty($hermesHomeEnv)) {
-        $isDefault = $false
-        try {
-            $expectedDefault = [IO.Path]::GetFullPath($hermesRoot).TrimEnd('\', '/')
-            $actualEnv = [IO.Path]::GetFullPath($hermesHomeEnv).TrimEnd('\', '/')
-            $isDefault = ($actualEnv -ieq $expectedDefault)
-        }
-        catch {
-            $isDefault = $false
-        }
-        if (-not $isDefault) {
-            return [pscustomobject]@{
-                State        = 'blocked'
-                Reason       = 'hermes-home-override-unsupported'
-                HermesRoot   = $hermesRoot
-                SkillsParent = $skillsParent
-                LiveRoot     = $liveRoot
-            }
-        }
-    }
-
-    $suffixEnv = [Environment]::GetEnvironmentVariable('HERMES_DATA_DIR_SUFFIX')
-    if (-not [string]::IsNullOrEmpty($suffixEnv)) {
+    $newGuardResult = {
+        param([string] $State, [AllowNull()] [object] $Reason)
         return [pscustomobject]@{
-            State        = 'blocked'
-            Reason       = 'hermes-data-dir-suffix-unsupported'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
+            State             = $State
+            Reason            = if ($null -eq $Reason) { $null } else { [string] $Reason }
+            Profile           = $ctx.Profile
+            IsDefault         = $ctx.IsDefault
+            ActiveProfile     = $ctx.ActiveProfile
+            AvailableProfiles = @($ctx.AvailableProfiles)
+            HermesRoot        = $hermesRoot
+            SkillsParent      = $skillsParent
+            LiveRoot          = $liveRoot
+            LiveRootLabel     = $liveRootLabel
         }
     }
 
-    try {
-        Assert-PlainPathNoReparse -Path $hermesRoot -AllowMissing
-    }
-    catch {
-        return [pscustomobject]@{
-            State        = 'blocked'
-            Reason       = 'reparse-point-refused'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
-        }
-    }
-
-    if (-not (Test-Path -LiteralPath $hermesRoot)) {
-        return [pscustomobject]@{
-            State        = 'not-installed'
-            Reason       = 'hermes-home-missing'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
-        }
-    }
-
-    if (-not (Get-Item -LiteralPath $hermesRoot -Force).PSIsContainer) {
-        return [pscustomobject]@{
-            State        = 'blocked'
-            Reason       = 'hermes-home-not-directory'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
-        }
-    }
-
-    $activeProfilePath = Join-Path $hermesRoot 'active_profile'
-    if (Test-Path -LiteralPath $activeProfilePath) {
-        try {
-            Assert-PlainPathNoReparse -Path $activeProfilePath
-        }
-        catch {
-            return [pscustomobject]@{
-                State        = 'blocked'
-                Reason       = 'hermes-active-profile-reparse'
-                HermesRoot   = $hermesRoot
-                SkillsParent = $skillsParent
-                LiveRoot     = $liveRoot
-            }
-        }
-        if ((Get-Item -LiteralPath $activeProfilePath -Force).PSIsContainer) {
-            return [pscustomobject]@{
-                State        = 'blocked'
-                Reason       = 'hermes-active-profile-invalid'
-                HermesRoot   = $hermesRoot
-                SkillsParent = $skillsParent
-                LiveRoot     = $liveRoot
-            }
-        }
-        $profileText = $null
-        try {
-            $profileText = Get-Content -Raw -LiteralPath $activeProfilePath -ErrorAction Stop
-        }
-        catch {
-            $profileText = $null
-        }
-        if ($null -eq $profileText -or ($profileText.Trim() -cne 'default')) {
-            return [pscustomobject]@{
-                State        = 'blocked'
-                Reason       = 'hermes-non-default-active-profile'
-                HermesRoot   = $hermesRoot
-                SkillsParent = $skillsParent
-                LiveRoot     = $liveRoot
-            }
-        }
+    if ($ctx.State -cne 'checked') {
+        return (& $newGuardResult $ctx.State $ctx.Reason)
     }
 
     try {
         Assert-PlainPathNoReparse -Path $skillsParent -AllowMissing
     }
     catch {
-        return [pscustomobject]@{
-            State        = 'blocked'
-            Reason       = 'reparse-point-refused'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
-        }
+        return (& $newGuardResult 'blocked' 'reparse-point-refused')
     }
     if ((Test-Path -LiteralPath $skillsParent) -and -not (Get-Item -LiteralPath $skillsParent -Force).PSIsContainer) {
-        return [pscustomobject]@{
-            State        = 'blocked'
-            Reason       = 'hermes-skills-dir-not-directory'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
-        }
+        return (& $newGuardResult 'blocked' 'hermes-skills-dir-not-directory')
     }
 
     try {
         Assert-PlainPathNoReparse -Path $liveRoot -AllowMissing
     }
     catch {
-        return [pscustomobject]@{
-            State        = 'blocked'
-            Reason       = 'reparse-point-refused'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
-        }
+        return (& $newGuardResult 'blocked' 'reparse-point-refused')
     }
     if ((Test-Path -LiteralPath $liveRoot) -and -not (Get-Item -LiteralPath $liveRoot -Force).PSIsContainer) {
-        return [pscustomobject]@{
-            State        = 'blocked'
-            Reason       = 'hermes-category-dir-not-directory'
-            HermesRoot   = $hermesRoot
-            SkillsParent = $skillsParent
-            LiveRoot     = $liveRoot
-        }
+        return (& $newGuardResult 'blocked' 'hermes-category-dir-not-directory')
     }
 
-    return [pscustomobject]@{
-        State        = 'checked'
-        Reason       = $null
-        HermesRoot   = $hermesRoot
-        SkillsParent = $skillsParent
-        LiveRoot     = $liveRoot
-    }
+    return (& $newGuardResult 'checked' $null)
 }
 
 function Get-HermesSkillsFileChanges {
@@ -483,13 +395,19 @@ function Get-HermesSkillsPlan {
         [Parameter(Mandatory)] [string] $RepoRoot,
         [Parameter(Mandatory)] [string] $HomeRoot,
         [Parameter(Mandatory)] [string] $StateRoot,
-        [AllowEmptyCollection()] [string[]] $Retire = @()
+        [AllowEmptyCollection()] [string[]] $Retire = @(),
+        [AllowNull()] [AllowEmptyString()] [string] $Profile,
+        [switch] $ExplicitProfile
     )
 
     $manifest = Get-HermesSkillsManifest -RepoRoot $RepoRoot
     $selected = @($manifest.Skills)
     $resolvedRetire = @(Resolve-HermesSkillsRetireList -Retire $Retire -SelectedSkills $selected)
-    $stateRecord = Get-HermesSkillsStateRecord -StateRoot $StateRoot
+
+    $isExplicitProfile = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($Profile))
+    $guard = Test-HermesSkillsHomeGuard -HomeRoot $HomeRoot -Profile $Profile -ExplicitProfile:$isExplicitProfile
+    $effectiveStateRoot = Resolve-HermesSkillsProfileStateRoot -StateRoot $StateRoot -Profile $guard.Profile
+    $stateRecord = Get-HermesSkillsStateRecord -StateRoot $effectiveStateRoot
     $recordedSkills = @($stateRecord.Skills)
 
     $summary = [ordered]@{
@@ -501,16 +419,19 @@ function Get-HermesSkillsPlan {
         blocked   = 0
     }
 
-    $guard = Test-HermesSkillsHomeGuard -HomeRoot $HomeRoot
     if ($guard.State -cne 'checked') {
         return [pscustomobject]@{
             SchemaVersion       = 1
             Action              = $ActionName
             State               = $guard.State
             Reason              = $guard.Reason
+            Profile             = $guard.Profile
+            ActiveProfile       = $guard.ActiveProfile
+            AvailableProfiles   = @($guard.AvailableProfiles)
             Category            = $script:HermesSkillsCategory
-            LiveRoot            = $script:HermesSkillsLiveRootLabel
+            LiveRoot            = $guard.LiveRootLabel
             LiveRootPath        = $guard.LiveRoot
+            EffectiveStateRoot  = $effectiveStateRoot
             StatePath           = $stateRecord.StatePath
             RecordedSkills      = $recordedSkills
             Summary             = $summary
@@ -527,9 +448,13 @@ function Get-HermesSkillsPlan {
             Action              = $ActionName
             State               = 'blocked'
             Reason              = $collisionProbe.Reason
+            Profile             = $guard.Profile
+            ActiveProfile       = $guard.ActiveProfile
+            AvailableProfiles   = @($guard.AvailableProfiles)
             Category            = $script:HermesSkillsCategory
-            LiveRoot            = $script:HermesSkillsLiveRootLabel
+            LiveRoot            = $guard.LiveRootLabel
             LiveRootPath        = $guard.LiveRoot
+            EffectiveStateRoot  = $effectiveStateRoot
             StatePath           = $stateRecord.StatePath
             RecordedSkills      = $recordedSkills
             Summary             = $summary
@@ -726,9 +651,13 @@ function Get-HermesSkillsPlan {
         Action              = $ActionName
         State               = 'checked'
         Reason              = $null
+        Profile             = $guard.Profile
+        ActiveProfile       = $guard.ActiveProfile
+        AvailableProfiles   = @($guard.AvailableProfiles)
         Category            = $script:HermesSkillsCategory
-        LiveRoot            = $script:HermesSkillsLiveRootLabel
+        LiveRoot            = $guard.LiveRootLabel
         LiveRootPath        = $liveRoot
+        EffectiveStateRoot  = $effectiveStateRoot
         StatePath           = $stateRecord.StatePath
         RecordedSkills      = $recordedSkills
         Summary             = $summary
@@ -762,6 +691,9 @@ function ConvertTo-HermesSkillsReport {
         Action              = [string] $Plan.Action
         State               = [string] $Plan.State
         Reason              = $Plan.Reason
+        Profile             = [string] $Plan.Profile
+        ActiveProfile       = $Plan.ActiveProfile
+        AvailableProfiles   = @($Plan.AvailableProfiles)
         Category            = [string] $Plan.Category
         LiveRoot            = [string] $Plan.LiveRoot
         Summary             = $Plan.Summary
@@ -791,7 +723,7 @@ function Write-HermesSkillsConsoleReport {
         [Parameter(Mandatory)] [string] $ModeLabel
     )
 
-    Write-Host "Hermes live root: $($Plan.LiveRoot) (State=$($Plan.State))"
+    Write-Host "Hermes live root: $($Plan.LiveRoot) (Profile=$($Plan.Profile), State=$($Plan.State))"
     if ($Plan.Reason) {
         Write-Host "Reason: $($Plan.Reason)"
     }
@@ -826,18 +758,21 @@ function Invoke-HermesSkillsDeploy {
         [Parameter(Mandatory)] [string] $HomeRoot,
         [Parameter(Mandatory)] [string] $StateRoot,
         [AllowEmptyCollection()] [string[]] $Retire = @(),
+        [AllowNull()] [AllowEmptyString()] [string] $Profile,
+        [switch] $ExplicitProfile,
         [switch] $DoApply,
         [switch] $SkipSecretScan,
         [switch] $Quiet
     )
 
-    $plan = Get-HermesSkillsPlan -ActionName 'Deploy' -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot -Retire $Retire
+    $isExplicitProfile = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($Profile))
+    $plan = Get-HermesSkillsPlan -ActionName 'Deploy' -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot -Retire $Retire -Profile $Profile -ExplicitProfile:$isExplicitProfile
     if (-not $DoApply) {
         return $plan
     }
 
     if ($plan.State -cne 'checked') {
-        throw "Hermes skills deployment refused (State=$($plan.State)): $($plan.Reason)"
+        throw "Hermes skills deployment refused (Profile=$($plan.Profile), State=$($plan.State)): $($plan.Reason)"
     }
     if ($plan.Summary.blocked -gt 0) {
         $blockedList = @($plan.Items | Where-Object { $_.Action -ceq 'blocked' } | ForEach-Object { "$($_.Name):$($_.Reason)" }) -join ', '
@@ -859,10 +794,12 @@ function Invoke-HermesSkillsDeploy {
     }
 
     $liveRoot = $plan.LiveRootPath
+    $effectiveStateRoot = $plan.EffectiveStateRoot
     $statePath = $plan.StatePath
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-    $backupRoot = Join-Path $StateRoot "skill-backups\$stamp"
+    $backupRoot = Join-Path $effectiveStateRoot "skill-backups\$stamp"
 
+    Assert-PlainPathNoReparse -Path $effectiveStateRoot -AllowMissing
     Assert-PlainPathNoReparse -Path $backupRoot -AllowMissing
     Assert-PlainPathNoReparse -Path $statePath -AllowMissing
     Assert-PlainPathNoReparse -Path $liveRoot -AllowMissing
@@ -925,10 +862,10 @@ function Invoke-HermesSkillsDeploy {
             Skills        = @($ownedSkills)
         }
 
-        $tempStatePath = Join-Path $StateRoot ('deployed-skills.' + [guid]::NewGuid().ToString('N') + '.tmp')
+        $tempStatePath = Join-Path $effectiveStateRoot ('deployed-skills.' + [guid]::NewGuid().ToString('N') + '.tmp')
         $ownsTempState = $false
         try {
-            New-Item -ItemType Directory -Path $StateRoot -Force | Out-Null
+            New-Item -ItemType Directory -Path $effectiveStateRoot -Force | Out-Null
             $tempStream = [IO.File]::Open($tempStatePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
             $ownsTempState = $true
             $tempStream.Dispose()
@@ -959,7 +896,7 @@ function Invoke-HermesSkillsDeploy {
         throw
     }
 
-    $readback = Get-HermesSkillsPlan -ActionName 'Deploy' -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot -Retire $Retire
+    $readback = Get-HermesSkillsPlan -ActionName 'Deploy' -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot -Retire $Retire -Profile $Profile -ExplicitProfile:$isExplicitProfile
     if ($readback.State -cne 'checked') {
         throw "Post-Apply readback verification failed (State=$($readback.State)): $($readback.Reason)"
     }
@@ -1001,11 +938,12 @@ if ([string]::IsNullOrWhiteSpace($StateRoot)) {
     throw 'StateRoot could not be determined.'
 }
 
+$profileExplicit = $PSBoundParameters.ContainsKey('Profile')
 $planResult = if ($Action -ceq 'Status') {
-    Get-HermesSkillsPlan -ActionName 'Status' -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+    Get-HermesSkillsPlan -ActionName 'Status' -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot -Profile $Profile -ExplicitProfile:$profileExplicit
 }
 else {
-    Invoke-HermesSkillsDeploy -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot -Retire $Retire -DoApply:$Apply -SkipSecretScan:$SkipSecretScan -Quiet:$Json
+    Invoke-HermesSkillsDeploy -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot -Retire $Retire -Profile $Profile -ExplicitProfile:$profileExplicit -DoApply:$Apply -SkipSecretScan:$SkipSecretScan -Quiet:$Json
 }
 
 $report = ConvertTo-HermesSkillsReport -Plan $planResult

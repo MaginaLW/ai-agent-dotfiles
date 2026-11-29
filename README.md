@@ -13,7 +13,7 @@
 | 打开本地可视化监控台 | 下方“[可视化监控台](#可视化监控台)”及[手册 §17](docs/README.md#17-本地可视化监控台dashboard) |
 | 部署失败或想恢复旧内容 | 下方“失败与恢复”及[手册 §8](docs/README.md#8-备份与恢复) |
 | 使用 Antigravity 插件 | [手册 §15](docs/README.md#15-antigravity-插件) |
-| 同步 Hermes 规则与共享技能 | 下方“[Hermes 同步](#hermes-同步)”及[手册 §18](docs/README.md#18-hermes-共享技能hermes-skills) |
+| 同步 Hermes 规则、技能与插件追踪 | 下方“[Hermes 同步](#hermes-同步)”及[手册 §18](docs/README.md#18-hermes-共享技能多-profile-与非内置插件hermes-skills--hermes-plugins) |
 | 同步受管 MCP servers | 下方“受管 MCP 分发”及[手册 §16](docs/README.md#16-受管-mcp-分发mcp-sync) |
 | 修改或新增 skill | [手册 §5–6](docs/README.md#5-修改已有-skill-的流程) |
 
@@ -75,6 +75,7 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 env deploy work -Apply
 ```powershell
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 status
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 status -Json
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 status -HermesProfile <name>
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 doctor
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 env list
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 config status
@@ -82,13 +83,14 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 config status -Platform Antigra
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 config status -Platform Hermes
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 antigravity status
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes status
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes plugins
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp status
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 help config
 ```
 
-`agent-dotfiles.ps1 status` 一站式只读汇总上次 Apply 环境、三端配置漂移（Codex、Antigravity、Hermes）、Antigravity 插件状态、Hermes 共享技能状态与受管 MCP 状态；支持 `-Json` 输出纯净结构化对象。
+`agent-dotfiles.ps1 status` 一站式只读汇总上次 Apply 环境、三端配置漂移（Codex、Antigravity、Hermes）、Antigravity 插件状态、Hermes 共享技能与非内置插件状态以及受管 MCP 状态；支持 `-Json` 输出纯净结构化对象，并可通过 `-HermesProfile <name>` 指定检查的 Hermes profile。
 查询成功时退出码为 `0`，包括发现配置差异、插件动作受阻，或 Hermes 尚未安装/处于受阻保护状态的情况。子查询失败时仍输出可用分项，退出码为非零；自动化读取摘要前应检查退出码。
-`config help` 与 `help config` 等价；`status`、`env`、`profile`、`skills`、`antigravity`、`hermes`、`mcp` 也支持分组帮助。
+`config help` 与 `help config` 等价；`status`、`doctor`、`dashboard`、`env`、`profile`、`skills`、`antigravity`、`hermes`、`mcp` 也支持分组帮助。
 `config pull` 是仓库 → 本机，`config push` 是本机 → 仓库的配置捕获，和 Git push 无关。
 捕获的 diff 必须由人审查后才能提交。`env list -JsonPath <file>` 会写报告文件，属于只读列表的显式写出例外。
 
@@ -102,7 +104,7 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 dashboard -NoBrowser -Offline
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 dashboard -Check
 ```
 
-监控台仅监听本机回环 `127.0.0.1` 并启用会话 Token 校验；可查看工作区改动与 Diff、`STATUS.md` 待办、GitHub PR/CI、Swarm 看板与双端同步状态。涉及本机写入的同步操作强制“先 `-DryRun` 预览 → 核对变更并勾选确认 → 再执行 `-Apply`”，高风险 Git 提交/推送、`config push` 与 `-Retire` 仍由 AI 对话把关，详见[手册 §17](docs/README.md#17-本地可视化监控台dashboard)。
+监控台仅监听本机回环 `127.0.0.1` 并启用会话 Token 校验；可查看工作区改动与 Diff、`STATUS.md` 待办、GitHub PR/CI、Swarm 看板与三端同步状态（Codex / Antigravity / Hermes，含 Hermes Profile 切换与非内置插件只读清单）。涉及本机写入的同步操作强制“先 `-DryRun` 预览 → 核对变更并勾选确认 → 再执行 `-Apply`”，高风险 Git 提交/推送、`config push`、`-Retire` 与 Hermes 第三方插件管理仍由 AI 对话或原生 CLI 把关，详见[手册 §17](docs/README.md#17-本地可视化监控台dashboard)。
 
 ## 失败与恢复
 
@@ -130,18 +132,21 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 antigravity deploy -DryRun
 
 ## Hermes 同步
 
-Hermes 使用独立入口与显式 `-Platform Hermes`，默认仅针对 `%LOCALAPPDATA%\hermes` 默认安装根与 `default` profile 运行（若检测到非默认 `HERMES_HOME`、`HERMES_DATA_DIR_SUFFIX`、非 `default` 的 `active_profile`、reparse point 或同级本地技能冲突，预览与写入都会 fail closed 阻塞；未安装时只读报告 `not-installed`，Apply 拒绝创建假根目录）：
+Hermes 使用独立入口与显式 `-Platform Hermes`，省略 profile 参数时默认针对 `%LOCALAPPDATA%\hermes` 与 `default` profile 运行（若 `active_profile` 非 `default` 则 fail closed 阻塞）；显式传入 `-Profile <name>`（`hermes` 入口）或 `-HermesProfile <name>`（`config` / `mcp` / `status` / `doctor`）可覆写粘性 `active_profile` 并定位至对应 profile（遇到非默认 `HERMES_HOME`、`HERMES_DATA_DIR_SUFFIX`、reparse point、缺失/墓碑/空壳 profile 或同级本地技能冲突时仍 fail closed；未安装时只读报告 `not-installed`，Apply 绝不创建假根目录或新 profile）：
 
 ```powershell
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 config status -Platform Hermes
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 config pull -Platform Hermes -DryRun
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes status
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes status -Profile <name>
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes plugins
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes deploy -DryRun
 ```
 
-- **全局规则**：`hermes/SOUL.md` 通过 `config-sync -Platform Hermes` 的受管块同步到 `%LOCALAPPDATA%\hermes\SOUL.md`，块外个人内容保留。
-- **共享技能**：`harness-source/hermes/skills.psd1` 选择 8 个共享技能（`brainstorming`、`git-review`、`meng-cmame-writing`、`multimodal-generation`、`paper-polish`、`session-learnings`、`verification-before-completion`、`writing-plans`，排除 `systematic-debugging` 与 `tool-scope`），通过 `hermes deploy` 部署到 `%LOCALAPPDATA%\hermes\skills\ai-agent-dotfiles\`。
-- **边界**：`sync` / `deploy.ps1` 与 `AGENTS.md` Skill rules 10 保持 Codex-only，不自动部署 Hermes；Hermes `config.yaml`、凭据、记忆与会话不纳入 `config-sync`，详见[手册 §18](docs/README.md#18-hermes-共享技能hermes-skills)。
+- **全局规则**：`hermes/SOUL.md` 通过 `config-sync -Platform Hermes`（可选 `-HermesProfile <name>`）的受管块同步到对应 profile 的 `SOUL.md`，块外个人内容保留。
+- **共享技能**：`harness-source/hermes/skills.psd1` 选择 8 个共享技能（`brainstorming`、`git-review`、`meng-cmame-writing`、`multimodal-generation`、`paper-polish`、`session-learnings`、`verification-before-completion`、`writing-plans`，排除 `systematic-debugging` 与 `tool-scope`），通过 `hermes deploy` 部署到对应 profile 的 `skills\ai-agent-dotfiles\`。
+- **非内置插件只读追踪**：`harness-source/hermes/plugins.psd1` 与 `hermes plugins` 以纯本地只读方式盘点本机非内置插件与声明漂移（零网络请求、不自动安装或启停第三方插件）。
+- **边界**：`sync` / `deploy.ps1` 与 `AGENTS.md` Skill rules 10 保持 Codex-only，不自动部署 Hermes；Hermes `config.yaml`、凭据、记忆与会话不纳入 `config-sync`，详见[手册 §18](docs/README.md#18-hermes-共享技能多-profile-与非内置插件hermes-skills--hermes-plugins)。
 
 ## 受管 MCP 分发
 
@@ -149,10 +154,11 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 hermes deploy -DryRun
 
 ```powershell
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp status
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp status -HermesProfile <name>
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 mcp deploy -DryRun
 ```
 
-`mcp deploy` 独立于 `sync` 与 `env deploy`，按条目投影到 Antigravity（`~/.gemini/config/mcp_config.json`）、Codex（官方 `codex mcp` CLI）和 Hermes（`%LOCALAPPDATA%\hermes\config.yaml` 的 `mcp_servers` 块），保留各端非托管条目与个人设置。授权前仅运行只读 `status` 或 `-DryRun`，`-Apply` 须获得明确授权（不继承 Codex `work` 持续技能授权），详见[手册 §16](docs/README.md#16-受管-mcp-分发mcp-sync)。
+`mcp deploy` 独立于 `sync` 与 `env deploy`，按条目投影到 Antigravity（`~/.gemini/config/mcp_config.json`）、Codex（官方 `codex mcp` CLI）和 Hermes（`%LOCALAPPDATA%\hermes\config.yaml` 或 `-HermesProfile <name>` 对应 profile 的 `config.yaml` 中 `mcp_servers` 块），保留各端非托管条目与个人设置。授权前仅运行只读 `status` 或 `-DryRun`，`-Apply` 须获得明确授权（不继承 Codex `work` 持续技能授权），详见[手册 §16](docs/README.md#16-受管-mcp-分发mcp-sync)。
 
 ## 管理范围
 

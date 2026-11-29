@@ -126,7 +126,7 @@ pwsh -NoProfile -File .\scripts\agent-dotfiles.ps1 hermes deploy -DryRun
 pwsh -NoProfile -File .\scripts\agent-dotfiles.ps1 hermes deploy -Apply
 ```
 
-Verify with `hermes skills list` that the 8 `ai-agent-dotfiles` skills appear cleanly without ambiguity. See [docs/README.md §18](README.md#18-hermes-共享技能hermes-skills) for fail-closed collision rules and backup state.
+Verify with `hermes skills list` that the 8 `ai-agent-dotfiles` skills appear cleanly without ambiguity. See [docs/README.md §18](README.md#18-hermes-共享技能多-profile-与非内置插件hermes-skills--hermes-plugins) for fail-closed collision rules and backup state.
 
 ## 5. Project managed MCP servers (`mcp-sync`)
 

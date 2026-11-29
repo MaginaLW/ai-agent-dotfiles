@@ -492,6 +492,219 @@ catch {
     $r = Invoke-TestProcess -ScriptPath $scanHarness -Arguments @($hermesScript, $repo, $scanHome, $scanState)
     Assert-TestCondition ($r.Code -eq 0 -and $r.Out -match 'SCAN_GATE_OK' -and (-not (Test-Path -LiteralPath (Join-Path $scanHome 'AppData\Local\hermes\skills\ai-agent-dotfiles')))) 'Invoke-SecretScanGate runs before Apply writes'
 
+    # -------------------------------------------------------------------------
+    # 7. Multi-profile contract, JSON array serialization, fail-closed guards,
+    #    and state/backup isolation
+    # -------------------------------------------------------------------------
+    Write-Host '[multi-profile contract, fail-closed guards, and state/backup isolation]'
+    . (Join-Path $RepoRoot 'scripts\hermes-common.ps1')
+
+    # Test-HermesProfileName validation
+    foreach ($validName in @('a', 'work', 'prod_2', 'team-alpha-1', ('a' * 64))) {
+        Assert-TestCondition (Test-HermesProfileName -Name $validName) "Test-HermesProfileName accepts valid name '$validName'"
+        Assert-TestCondition (Test-HermesProfileName -Name $validName -AllowDefault) "Test-HermesProfileName -AllowDefault accepts '$validName'"
+    }
+    Assert-TestCondition (-not (Test-HermesProfileName -Name 'default')) "Test-HermesProfileName rejects 'default' as a named profile"
+    Assert-TestCondition (Test-HermesProfileName -Name 'default' -AllowDefault) "Test-HermesProfileName -AllowDefault accepts 'default'"
+    foreach ($reservedName in @('hermes', 'test', 'tmp', 'root', 'sudo')) {
+        Assert-TestCondition (-not (Test-HermesProfileName -Name $reservedName)) "Test-HermesProfileName rejects reserved '$reservedName'"
+        Assert-TestCondition (-not (Test-HermesProfileName -Name $reservedName -AllowDefault)) "Test-HermesProfileName -AllowDefault rejects reserved '$reservedName'"
+    }
+    foreach ($badName in @('', '   ', '-dash', '_under', 'Work', 'DEFAULT', '../escape', 'a/b', 'a\b', 'a.b', ('a' * 65), "work`n", "default$([char]0x200B)", "work$([char]0x00AD)")) {
+        Assert-TestCondition (-not (Test-HermesProfileName -Name $badName -AllowDefault)) "Test-HermesProfileName rejects invalid name '$($badName -replace "`n", '\n')'"
+    }
+
+    # Verify JSON array serialization for AvailableProfiles across 0, 1, and 2+ elements
+    $rAbsent = Invoke-HermesInProcess -Repo $repo -HomeDir $missingHome -StateDir $missingState -Params @{ Action = 'Status'; Json = $true }
+    $absentJson = $rAbsent.Out | ConvertFrom-Json
+    Assert-TestCondition ($rAbsent.Code -eq 0 -and $absentJson.Profile -ceq 'default' -and $null -eq $absentJson.ActiveProfile -and ($rAbsent.Out -match '"AvailableProfiles"\s*:\s*\[\s*\]')) 'not-installed Status -Json emits Profile=default, ActiveProfile=null, AvailableProfiles=[]'
+
+    $singleProfHome = Join-Path $work 'single-prof-home'
+    New-Item -ItemType Directory -Path (Join-Path $singleProfHome 'AppData\Local\hermes') -Force | Out-Null
+    $rSingle = Invoke-HermesInProcess -Repo $repo -HomeDir $singleProfHome -StateDir (Join-Path $work 'single-prof-state') -Params @{ Action = 'Status'; Json = $true }
+    $singleJson = $rSingle.Out | ConvertFrom-Json
+    Assert-TestCondition ($rSingle.Code -eq 0 -and $singleJson.Profile -ceq 'default' -and $singleJson.ActiveProfile -ceq 'default' -and ($rSingle.Out -match '"AvailableProfiles"\s*:\s*\[\s*"default"\s*\]')) 'single-profile Status -Json serializes 1-element AvailableProfiles as JSON array'
+
+    # Multi-profile fixture with valid markers, ghost, tombstone, reserved dir, and active_profile='work'
+    $mpHome = Join-Path $work 'mp-home'
+    $mpState = Join-Path $work 'mp-state'
+    $mpRoot = Join-Path $mpHome 'AppData\Local\hermes'
+    $mpProfiles = Join-Path $mpRoot 'profiles'
+    New-Item -ItemType Directory -Path $mpProfiles -Force | Out-Null
+    Set-TestFile (Join-Path $mpProfiles 'work\profile.yaml') "name: work`n"
+    Set-TestFile (Join-Path $mpProfiles 'staging\.env') "MODE=staging`n"
+    Set-TestFile (Join-Path $mpProfiles 'ghost-only\notes.txt') "not an identity marker`n"
+    Set-TestFile (Join-Path $mpProfiles 'tomb-both\config.yaml') "model: x`n"
+    Set-TestFile (Join-Path $mpProfiles '.deleted\tomb-both') "deleted`n"
+    Set-TestFile (Join-Path $mpProfiles '.deleted\tomb-only') "deleted`n"
+    Set-TestFile (Join-Path $mpProfiles 'root\config.yaml') "reserved dir`n"
+    Set-TestFile (Join-Path $mpProfiles 'stray-file') "not a dir`n"
+    Set-TestFile (Join-Path $mpRoot 'active_profile') "work`n"
+
+    $installedList = @(Get-HermesInstalledProfiles -HomeRoot $mpHome)
+    Assert-TestCondition (($installedList -join ',') -ceq 'default,staging,work') "Get-HermesInstalledProfiles returns only valid non-tombstoned identity-bearing profiles (got: $($installedList -join ','))"
+
+    # Test every identity marker individually
+    $markerHome = Join-Path $work 'marker-home'
+    $markerIdx = 0
+    foreach ($marker in @('config.yaml', '.env', 'SOUL.md', 'profile.yaml', 'auth.json', 'state.db')) {
+        $markerIdx++
+        $pName = "m$markerIdx"
+        Set-TestFile (Join-Path $markerHome "AppData\Local\hermes\profiles\$pName\$marker") "marker`n"
+        $mCtx = Resolve-HermesProfileContext -HomeRoot $markerHome -Profile $pName
+        Assert-TestCondition ($mCtx.State -ceq 'checked' -and $mCtx.Profile -ceq $pName) "identity marker '$marker' marks named profile live"
+    }
+
+    # Omitted -Profile blocks on non-default active_profile while still exposing ActiveProfile & AvailableProfiles
+    $rOmit = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Json = $true }
+    $omitJson = $rOmit.Out | ConvertFrom-Json
+    Assert-TestCondition ($rOmit.Code -eq 0 -and $omitJson.State -ceq 'blocked' -and $omitJson.Reason -ceq 'hermes-non-default-active-profile' -and $omitJson.Profile -ceq 'default' -and $omitJson.ActiveProfile -ceq 'work' -and ((@($omitJson.AvailableProfiles) -join ',') -ceq 'default,staging,work')) 'omitted -Profile preserves Phase 1 active_profile block while reporting ActiveProfile and AvailableProfiles'
+    $rOmitApply = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Deploy'; Apply = $true; SkipSecretScan = $true }
+    Assert-TestCondition ($rOmitApply.Code -ne 0 -and $rOmitApply.Out -match 'hermes-non-default-active-profile') 'omitted -Profile blocks Deploy -Apply when active_profile != default'
+
+    # Explicit -Profile default overrides sticky active_profile='work'
+    $rExpDef = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = 'default'; Json = $true }
+    $expDefJson = $rExpDef.Out | ConvertFrom-Json
+    Assert-TestCondition ($rExpDef.Code -eq 0 -and $expDefJson.State -ceq 'checked' -and $expDefJson.Profile -ceq 'default' -and $expDefJson.ActiveProfile -ceq 'work' -and $expDefJson.LiveRoot -ceq '%LOCALAPPDATA%/hermes/skills/ai-agent-dotfiles') 'explicit -Profile default overrides sticky active_profile'
+
+    # Explicit -Profile work overrides sticky active_profile and uses profile-scoped LiveRoot
+    $rExpWork = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = 'work'; Json = $true }
+    $expWorkJson = $rExpWork.Out | ConvertFrom-Json
+    Assert-TestCondition ($rExpWork.Code -eq 0 -and $expWorkJson.State -ceq 'checked' -and $expWorkJson.Profile -ceq 'work' -and $expWorkJson.ActiveProfile -ceq 'work' -and $expWorkJson.LiveRoot -ceq '%LOCALAPPDATA%/hermes/profiles/work/skills/ai-agent-dotfiles') 'explicit -Profile work resolves profile-scoped LiveRoot'
+    Assert-NoLeakedPaths -Text $rExpWork.Out -HomeDir $mpHome -StateDir $mpState -Label 'named profile Status -Json'
+
+    # Invalid/reserved -Profile throws fail-closed
+    foreach ($badProf in @('', '   ', 'hermes', 'test', 'tmp', 'root', 'sudo', 'Work', '../escape')) {
+        $rBad = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = $badProf }
+        Assert-TestCondition ($rBad.Code -ne 0 -and $rBad.Out -match 'hermes-profile-name-invalid') "invalid/reserved -Profile '$badProf' rejected"
+    }
+
+    # Missing named profile -> not-installed / hermes-profile-not-found, never auto-created
+    $rMiss = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = 'nonexistent'; Json = $true }
+    $missJson = $rMiss.Out | ConvertFrom-Json
+    Assert-TestCondition ($rMiss.Code -eq 0 -and $missJson.State -ceq 'not-installed' -and $missJson.Reason -ceq 'hermes-profile-not-found' -and $missJson.Profile -ceq 'nonexistent') 'missing named profile reports not-installed / hermes-profile-not-found'
+    $rMissApply = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Deploy'; Profile = 'nonexistent'; Apply = $true; SkipSecretScan = $true }
+    Assert-TestCondition ($rMissApply.Code -ne 0 -and $rMissApply.Out -match 'hermes-profile-not-found' -and (-not (Test-Path -LiteralPath (Join-Path $mpProfiles 'nonexistent'))) -and (-not (Test-Path -LiteralPath (Join-Path $mpState 'profiles\nonexistent')))) 'missing named profile refuses Apply without auto-creating profile or state'
+
+    # Tombstoned profiles -> blocked / hermes-profile-deleted
+    foreach ($tombName in @('tomb-only', 'tomb-both')) {
+        $rTomb = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = $tombName; Json = $true }
+        $tombJson = $rTomb.Out | ConvertFrom-Json
+        Assert-TestCondition ($rTomb.Code -eq 0 -and $tombJson.State -ceq 'blocked' -and $tombJson.Reason -ceq 'hermes-profile-deleted') "tombstoned profile '$tombName' reports blocked / hermes-profile-deleted"
+        $rTombApply = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Deploy'; Profile = $tombName; Apply = $true; SkipSecretScan = $true }
+        Assert-TestCondition ($rTombApply.Code -ne 0 -and $rTombApply.Out -match 'hermes-profile-deleted') "tombstoned profile '$tombName' refuses Apply"
+    }
+
+    # Ghost directory lacking identity markers -> blocked / hermes-profile-no-identity
+    $rGhost = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = 'ghost-only'; Json = $true }
+    $ghostJson = $rGhost.Out | ConvertFrom-Json
+    Assert-TestCondition ($rGhost.Code -eq 0 -and $ghostJson.State -ceq 'blocked' -and $ghostJson.Reason -ceq 'hermes-profile-no-identity') 'ghost profile lacking identity markers reports blocked / hermes-profile-no-identity'
+    $rGhostApply = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Deploy'; Profile = 'ghost-only'; Apply = $true; SkipSecretScan = $true }
+    Assert-TestCondition ($rGhostApply.Code -ne 0 -and $rGhostApply.Out -match 'hermes-profile-no-identity') 'ghost profile refuses Apply'
+
+    # Env overrides STILL block even when explicit -Profile work is passed, including whitespace-only and path-trick variants
+    try {
+        [Environment]::SetEnvironmentVariable('HERMES_DATA_DIR_SUFFIX', '-dev')
+        $rEnvSuf = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = 'work'; Json = $true }
+        Assert-TestCondition ($rEnvSuf.Code -eq 0 -and ($rEnvSuf.Out | ConvertFrom-Json).State -ceq 'blocked' -and ($rEnvSuf.Out | ConvertFrom-Json).Reason -ceq 'hermes-data-dir-suffix-unsupported') 'HERMES_DATA_DIR_SUFFIX still blocks explicit -Profile work'
+
+        [Environment]::SetEnvironmentVariable('HERMES_DATA_DIR_SUFFIX', ' ')
+        $wsSufMissing = Resolve-HermesProfileContext -HomeRoot $missingHome
+        $wsSufWork = Resolve-HermesProfileContext -HomeRoot $mpHome -Profile 'work' -ExplicitProfile
+        Assert-TestCondition ($wsSufMissing.State -ceq 'blocked' -and $wsSufMissing.Reason -ceq 'hermes-data-dir-suffix-unsupported' -and $wsSufWork.State -ceq 'blocked' -and $wsSufWork.Reason -ceq 'hermes-data-dir-suffix-unsupported') 'whitespace-only HERMES_DATA_DIR_SUFFIX fails closed as blocked on absent and present homes'
+    }
+    finally {
+        [Environment]::SetEnvironmentVariable('HERMES_DATA_DIR_SUFFIX', $null)
+    }
+    try {
+        [Environment]::SetEnvironmentVariable('HERMES_HOME', (Join-Path $work 'other-mp-hermes'))
+        $rEnvHome = Invoke-HermesInProcess -Repo $repo -HomeDir $mpHome -StateDir $mpState -Params @{ Action = 'Status'; Profile = 'work'; Json = $true }
+        Assert-TestCondition ($rEnvHome.Code -eq 0 -and ($rEnvHome.Out | ConvertFrom-Json).State -ceq 'blocked' -and ($rEnvHome.Out | ConvertFrom-Json).Reason -ceq 'hermes-home-override-unsupported') 'mismatched HERMES_HOME still blocks explicit -Profile work'
+
+        $mpDefFull = [IO.Path]::GetFullPath((Join-Path $mpHome 'AppData\Local\hermes')).TrimEnd('\', '/')
+        $mpDrive = $mpDefFull.Substring(0, 2)
+        $mpNoDrive = $mpDefFull.Substring(3)
+        $badEnvHomes = @(
+            ' ',
+            "$mpDefFull.",
+            "$mpDefFull..",
+            (Join-Path $mpHome 'AppData\Local.\hermes'),
+            (Join-Path $mpHome 'AppData\Local\.\hermes'),
+            (Join-Path $mpHome 'AppData\Local\..\Local\hermes'),
+            ((Join-Path $mpHome 'AppData') + '\\Local\hermes'),
+            "$mpDefFull\\",
+            "$mpDefFull$([char]0x200B)",
+            "$mpDefFull$([char]0x00AD)",
+            "\\?\$mpDefFull",
+            "\\localhost\c`$\$mpNoDrive",
+            "${mpDrive}$mpNoDrive"
+        )
+        foreach ($badHomeVal in $badEnvHomes) {
+            [Environment]::SetEnvironmentVariable('HERMES_HOME', $badHomeVal)
+            $bhCtx = Resolve-HermesProfileContext -HomeRoot $mpHome -Profile 'work' -ExplicitProfile
+            Assert-TestCondition ($bhCtx.State -ceq 'blocked' -and $bhCtx.Reason -ceq 'hermes-home-override-unsupported') "malformed/tricky HERMES_HOME fails closed: '$badHomeVal'"
+        }
+
+        [Environment]::SetEnvironmentVariable('HERMES_HOME', ' ')
+        $wsHomeMissing = Resolve-HermesProfileContext -HomeRoot $missingHome
+        Assert-TestCondition ($wsHomeMissing.State -ceq 'blocked' -and $wsHomeMissing.Reason -ceq 'hermes-home-override-unsupported') 'whitespace-only HERMES_HOME fails closed as blocked on absent home'
+    }
+    finally {
+        [Environment]::SetEnvironmentVariable('HERMES_HOME', $null)
+    }
+
+    # Uppercase DEFAULT in active_profile must fail closed when -Profile is omitted
+    $upperDefHome = Join-Path $work 'upper-default-home'
+    Set-TestFile (Join-Path $upperDefHome 'AppData\Local\hermes\active_profile') "DEFAULT`n"
+    $upperDefCtx = Resolve-HermesProfileContext -HomeRoot $upperDefHome
+    Assert-TestCondition ($upperDefCtx.State -ceq 'blocked' -and $upperDefCtx.Reason -ceq 'hermes-non-default-active-profile') 'uppercase DEFAULT in active_profile fails closed when profile omitted'
+
+    # Reparse points on profiles, .deleted, and profiles/<p>
+    $mpJuncTarget = Join-Path $work 'mp-junc-outside'
+    Set-TestFile (Join-Path $mpJuncTarget 'config.yaml') "model: outside`n"
+    foreach ($jCase in @(
+        @{ Rel = 'AppData\Local\hermes\profiles'; Label = 'profiles dir junction' },
+        @{ Rel = 'AppData\Local\hermes\profiles\.deleted'; Label = 'profiles/.deleted junction' },
+        @{ Rel = 'AppData\Local\hermes\profiles\work'; Label = 'profiles/work junction' }
+    )) {
+        $jh = Join-Path $work ('mp-junc-' + ($jCase.Label -replace '[^a-zA-Z0-9]', '_'))
+        $jp = Join-Path $jh $jCase.Rel
+        New-Item -ItemType Directory -Path (Split-Path -Parent $jp) -Force | Out-Null
+        if ($jCase.Rel -eq 'AppData\Local\hermes\profiles\.deleted') {
+            Set-TestFile (Join-Path $jh 'AppData\Local\hermes\profiles\work\config.yaml') "model: work`n"
+        }
+        New-Item -ItemType Junction -Path $jp -Target $mpJuncTarget | Out-Null
+        $rJp = Invoke-HermesInProcess -Repo $repo -HomeDir $jh -StateDir (Join-Path $work 'mp-junc-state') -Params @{ Action = 'Status'; Profile = 'work'; Json = $true }
+        $jpJson = $rJp.Out | ConvertFrom-Json
+        Assert-TestCondition ($rJp.Code -eq 0 -and $jpJson.State -ceq 'blocked' -and $jpJson.Reason -ceq 'reparse-point-refused') "$($jCase.Label) blocks explicit -Profile work"
+    }
+
+    # State and backup isolation across 'work' and 'default'
+    Set-FixtureManifest -Repo $repo -Skills @('alpha', 'beta')
+    Set-TestFile (Join-Path $repo 'skills-source\shared\alpha\SKILL.md') "---`nname: alpha`n---`n# alpha v1`n"
+    $isoHome = Join-Path $work 'iso-home'
+    $isoState = Join-Path $work 'iso-state'
+    Set-TestFile (Join-Path $isoHome 'AppData\Local\hermes\profiles\work\config.yaml') "model: work`n"
+    Set-TestFile (Join-Path $isoHome 'AppData\Local\hermes\active_profile') "work`n"
+
+    # Install to 'work'
+    $rWorkInstall = Invoke-Hermes -Repo $repo -HomeDir $isoHome -StateDir $isoState -IncludeSkipScan -Extra @('-Action', 'Deploy', '-Profile', 'work', '-Apply')
+    Assert-TestCondition ($rWorkInstall.Code -eq 0) "named profile 'work' initial Apply exits 0 ($($rWorkInstall.Out))"
+    Assert-TestCondition (Test-Path -LiteralPath (Join-Path $isoHome 'AppData\Local\hermes\profiles\work\skills\ai-agent-dotfiles\alpha\SKILL.md')) 'work profile receives alpha skill'
+    Assert-TestCondition (-not (Test-Path -LiteralPath (Join-Path $isoHome 'AppData\Local\hermes\skills\ai-agent-dotfiles'))) 'work Apply does not touch default profile live skills'
+    Assert-TestCondition ((Test-Path -LiteralPath (Join-Path $isoState 'profiles\work\deployed-skills.json')) -and (-not (Test-Path -LiteralPath (Join-Path $isoState 'deployed-skills.json')))) 'work state isolated under <StateRoot>/profiles/work/deployed-skills.json without touching default state'
+
+    # Update alpha in 'work' -> backup isolated under <StateRoot>/profiles/work/skill-backups/
+    Set-TestFile (Join-Path $repo 'skills-source\shared\alpha\SKILL.md') "---`nname: alpha`n---`n# alpha v2`n"
+    $rWorkUpd = Invoke-Hermes -Repo $repo -HomeDir $isoHome -StateDir $isoState -IncludeSkipScan -Extra @('-Action', 'Deploy', '-Profile', 'work', '-Apply')
+    Assert-TestCondition ($rWorkUpd.Code -eq 0) "named profile 'work' update Apply exits 0 ($($rWorkUpd.Out))"
+    $workBaks = @(Get-ChildItem -LiteralPath (Join-Path $isoState 'profiles\work\skill-backups') -Recurse -File -Filter 'SKILL.md' | Where-Object { $_.FullName -match 'Hermes[\\/]alpha[\\/]' })
+    Assert-TestCondition ($workBaks.Count -eq 1 -and (-not (Test-Path -LiteralPath (Join-Path $isoState 'skill-backups')))) 'work backups isolated under <StateRoot>/profiles/work/skill-backups/<stamp>/'
+
+    # Deploy to 'default' (explicit -Profile default overriding active_profile='work') -> uses top-level StateRoot
+    $rDefInstall = Invoke-Hermes -Repo $repo -HomeDir $isoHome -StateDir $isoState -IncludeSkipScan -Extra @('-Action', 'Deploy', '-Profile', 'default', '-Apply')
+    Assert-TestCondition ($rDefInstall.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $isoState 'deployed-skills.json')) -and (Test-Path -LiteralPath (Join-Path $isoHome 'AppData\Local\hermes\skills\ai-agent-dotfiles\alpha\SKILL.md'))) 'explicit -Profile default deploys to default root and top-level deployed-skills.json'
+
     Write-Host 'hermes-skills tests: PASS'
 }
 finally {

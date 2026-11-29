@@ -28,7 +28,7 @@ try {
     if ($output -notmatch 'Deploy blockers: 1' -or $output -notmatch 'Inspect both roots and decide' -or $output -notmatch 'Doctor result: PASS with warnings') { throw 'doctor did not distinguish a deployment blocker while preserving the warning/exit contract' }
     if ($output -match 'Zcode live root') { throw 'doctor still probed retired Zcode live root' }
     $coreScripts = @(
-        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-skills.ps1', 'mcp-sync.ps1',
+        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-common.ps1', 'hermes-skills.ps1', 'hermes-plugins.ps1', 'mcp-sync.ps1',
         'config-status.ps1', 'config-pull.ps1', 'config-push.ps1',
         'deploy.ps1', 'deploy-skills.ps1', 'build-skills.ps1', 'dashboard.ps1', 'scan-secrets.ps1'
     )
@@ -82,9 +82,10 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $cleanRepo 'dashboard/index.html'), "<!doctype html>`n", [System.Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath $doctor -Destination (Join-Path $cleanRepo 'scripts/doctor.ps1')
     Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts/repo-common.ps1') -Destination (Join-Path $cleanRepo 'scripts/repo-common.ps1')
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts/hermes-common.ps1') -Destination (Join-Path $cleanRepo 'scripts/hermes-common.ps1')
 
     $dummyScripts = @(
-        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-skills.ps1', 'mcp-sync.ps1',
+        'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'hermes-skills.ps1', 'hermes-plugins.ps1', 'mcp-sync.ps1',
         'config-status.ps1', 'config-pull.ps1', 'config-push.ps1',
         'deploy.ps1', 'deploy-skills.ps1', 'build-skills.ps1', 'dashboard.ps1'
     )
@@ -124,6 +125,51 @@ try {
     $hermesReparseOutput = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $hermesReparseHome -SkipSecretsScan 2>&1 | Out-String; $hermesReparseCode=$LASTEXITCODE
     if ($hermesReparseCode -ne 0) { throw "reparse Hermes doctor failed: $hermesReparseOutput" }
     if ($hermesReparseOutput -notmatch '\[WARN\] Hermes default home or an ancestor is a reparse point' -or $hermesReparseOutput -notmatch 'Doctor result: PASS with warnings') { throw "reparse Hermes home did not emit WARN: $hermesReparseOutput" }
+
+    # Hermes multi-profile doctor checks
+    $profileHome = Join-Path $work 'hermes-profile-home'
+    New-Item -ItemType Directory -Path (Join-Path $profileHome '.codex/skills') -Force | Out-Null
+    $pHermesRoot = Join-Path $profileHome 'AppData/Local/hermes'
+    $pWorkDir = Join-Path $pHermesRoot 'profiles/work'
+    $pGhostDir = Join-Path $pHermesRoot 'profiles/ghost'
+    $pDeletedDir = Join-Path $pHermesRoot 'profiles/.deleted'
+    New-Item -ItemType Directory -Path $pWorkDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $pGhostDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $pDeletedDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $pWorkDir 'config.yaml'), "model: test`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $pGhostDir 'notes.txt'), "no identity`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $pDeletedDir 'oldprof'), "deleted`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $pHermesRoot 'active_profile'), "work`n", [System.Text.UTF8Encoding]::new($false))
+
+    # Omitted -HermesProfile blocks when active_profile != default
+    $pOmittedOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome 2>&1 | Out-String; $pOmittedCode=$LASTEXITCODE
+    if ($pOmittedCode -ne 0 -or $pOmittedOut -notmatch "\[WARN\] Hermes active_profile is set to 'work'" -or $pOmittedOut -notmatch 'Doctor result: PASS with warnings') { throw "omitted -HermesProfile did not warn on non-default active_profile: $pOmittedOut" }
+
+    # Explicit -HermesProfile work overrides active_profile and passes cleanly
+    $pWorkOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome -HermesProfile work 2>&1 | Out-String; $pWorkCode=$LASTEXITCODE
+    if ($pWorkCode -ne 0 -or $pWorkOut -notmatch "\[PASS\] Hermes live root: %LOCALAPPDATA%/hermes/profiles/work \(profile 'work'\)\." -or $pWorkOut -notmatch '\[INFO\] Hermes installed profiles: default, work\.' -or $pWorkOut -notmatch 'WARN=0') { throw "explicit -HermesProfile work did not pass cleanly: $pWorkOut" }
+
+    # Explicit -HermesProfile default overrides sticky active_profile='work'
+    $pDefOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome -HermesProfile default 2>&1 | Out-String; $pDefCode=$LASTEXITCODE
+    if ($pDefCode -ne 0 -or $pDefOut -notmatch '\[PASS\] Hermes live root: %LOCALAPPDATA%/hermes \(default profile\)\.' -or $pDefOut -notmatch 'WARN=0') { throw "explicit -HermesProfile default did not override active_profile cleanly: $pDefOut" }
+
+    # Missing, tombstoned, ghost, and reparse named profiles warn
+    $pMissingOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome -HermesProfile missing_one -SkipSecretsScan 2>&1 | Out-String; $pMissingCode=$LASTEXITCODE
+    if ($pMissingCode -ne 0 -or $pMissingOut -notmatch 'hermes-profile-not-found') { throw "missing named profile did not warn: $pMissingOut" }
+
+    $pDelOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome -HermesProfile oldprof -SkipSecretsScan 2>&1 | Out-String; $pDelCode=$LASTEXITCODE
+    if ($pDelCode -ne 0 -or $pDelOut -notmatch 'hermes-profile-deleted') { throw "tombstoned named profile did not warn: $pDelOut" }
+
+    $pGhostOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome -HermesProfile ghost -SkipSecretsScan 2>&1 | Out-String; $pGhostCode=$LASTEXITCODE
+    if ($pGhostCode -ne 0 -or $pGhostOut -notmatch 'hermes-profile-no-identity') { throw "ghost named profile did not warn: $pGhostOut" }
+
+    New-Item -ItemType Junction -Path (Join-Path $pHermesRoot 'profiles/juncprof') -Target $hermesReparseTarget | Out-Null
+    $pJuncOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome -HermesProfile juncprof -SkipSecretsScan 2>&1 | Out-String; $pJuncCode=$LASTEXITCODE
+    if ($pJuncCode -ne 0 -or $pJuncOut -notmatch 'reparse point') { throw "reparse named profile did not warn: $pJuncOut" }
+
+    # Reserved / invalid profile names fail closed with non-zero exit
+    $pBadOut = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $profileHome -HermesProfile root -SkipSecretsScan 2>&1 | Out-String; $pBadCode=$LASTEXITCODE
+    if ($pBadCode -eq 0 -or $pBadOut -notmatch 'hermes-profile-name-invalid') { throw "reserved -HermesProfile root was not rejected: $pBadOut" }
 
     Remove-Item -LiteralPath (Join-Path $cleanRepo 'scripts/mcp-sync.ps1') -Force
     $missingOutput = & pwsh -NoProfile -File (Join-Path $cleanRepo 'scripts/doctor.ps1') -RepoRoot $cleanRepo -HomeRoot $cleanHome -SkipSecretsScan 2>&1 | Out-String; $missingCode=$LASTEXITCODE

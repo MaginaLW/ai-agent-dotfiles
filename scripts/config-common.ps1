@@ -10,6 +10,7 @@
 
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
+. (Join-Path $PSScriptRoot 'hermes-common.ps1')
 
 function Resolve-ConfigBackupRoot {
     param([Parameter(Mandatory)] [string] $RepoRoot, [Parameter(Mandatory)] [string] $BackupRoot)
@@ -188,127 +189,39 @@ function Get-ManagedAgentsBlockSpec {
 }
 
 function Get-ConfigHermesRootState {
-    param([Parameter(Mandatory)] [string] $HomeRoot)
+    param(
+        [Parameter(Mandatory)] [string] $HomeRoot,
+        [AllowNull()] [AllowEmptyString()] [string] $HermesProfile,
+        [switch] $ExplicitProfile
+    )
 
-    $defaultPath = Join-Path $HomeRoot 'AppData\Local\hermes'
-    if (-not [string]::IsNullOrWhiteSpace($env:HERMES_DATA_DIR_SUFFIX)) {
-        return [pscustomobject]@{
-            Path      = $defaultPath
-            Installed = $false
-            Blocked   = $true
-            Reason    = 'hermes-home-override-unsupported'
-        }
-    }
-    if (-not [string]::IsNullOrWhiteSpace($env:HERMES_HOME)) {
-        $matchesDefault = $false
-        try {
-            $provider = $null
-            $drive = $null
-            $resolvedDefault = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($defaultPath, [ref]$provider, [ref]$drive)
-            $defaultProvider = $provider
-            $provider = $null
-            $drive = $null
-            $resolvedOverride = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:HERMES_HOME, [ref]$provider, [ref]$drive)
-            if ($null -ne $defaultProvider -and $defaultProvider.Name -ceq 'FileSystem' -and
-                $null -ne $provider -and $provider.Name -ceq 'FileSystem' -and
-                [IO.Path]::IsPathRooted($env:HERMES_HOME)) {
-                $normalizedDefault = [IO.Path]::GetFullPath($resolvedDefault).TrimEnd('\', '/')
-                $normalizedOverride = [IO.Path]::GetFullPath($resolvedOverride).TrimEnd('\', '/')
-                if ($normalizedOverride -ieq $normalizedDefault) {
-                    $matchesDefault = $true
-                }
-            }
-        }
-        catch {
-            $matchesDefault = $false
-        }
-        if (-not $matchesDefault) {
-            return [pscustomobject]@{
-                Path      = $defaultPath
-                Installed = $false
-                Blocked   = $true
-                Reason    = 'hermes-home-override-unsupported'
-            }
-        }
-    }
+    $isExplicit = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($HermesProfile))
+    $ctx = Resolve-HermesProfileContext -HomeRoot $HomeRoot -Profile $HermesProfile -ExplicitProfile:$isExplicit
 
-    try {
-        Assert-PlainPathNoReparse -Path $defaultPath -AllowMissing
-    }
-    catch {
-        return [pscustomobject]@{
-            Path      = $defaultPath
-            Installed = $false
-            Blocked   = $true
-            Reason    = 'reparse-point-blocked'
-        }
-    }
-
-    if (Test-Path -LiteralPath $defaultPath -PathType Leaf) {
-        return [pscustomobject]@{
-            Path      = $defaultPath
-            Installed = $false
-            Blocked   = $true
-            Reason    = 'hermes-root-not-directory'
-        }
-    }
-    if (-not (Test-Path -LiteralPath $defaultPath -PathType Container)) {
-        return [pscustomobject]@{
-            Path      = $defaultPath
-            Installed = $false
-            Blocked   = $false
-            Reason    = 'hermes-not-installed'
-        }
-    }
-
-    $activeProfilePath = Join-Path $defaultPath 'active_profile'
-    try {
-        Assert-PlainPathNoReparse -Path $activeProfilePath -AllowMissing
-    }
-    catch {
-        return [pscustomobject]@{
-            Path      = $defaultPath
-            Installed = $false
-            Blocked   = $true
-            Reason    = 'reparse-point-blocked'
-        }
-    }
-
-    if (Test-Path -LiteralPath $activeProfilePath -PathType Container) {
-        return [pscustomobject]@{
-            Path      = $defaultPath
-            Installed = $false
-            Blocked   = $true
-            Reason    = 'hermes-active-profile-invalid'
-        }
-    }
-    if (Test-Path -LiteralPath $activeProfilePath -PathType Leaf) {
-        try {
-            $profileName = ([IO.File]::ReadAllText($activeProfilePath)).Trim()
-        }
-        catch {
-            return [pscustomobject]@{
-                Path      = $defaultPath
-                Installed = $false
-                Blocked   = $true
-                Reason    = 'hermes-active-profile-invalid'
-            }
-        }
-        if ((-not [string]::IsNullOrEmpty($profileName)) -and ($profileName -ine 'default')) {
-            return [pscustomobject]@{
-                Path      = $defaultPath
-                Installed = $false
-                Blocked   = $true
-                Reason    = 'hermes-non-default-profile-unsupported'
-            }
+    $reason = $ctx.Reason
+    if ($null -ne $reason) {
+        $reason = switch -Exact ($reason) {
+            'hermes-data-dir-suffix-unsupported' { 'hermes-home-override-unsupported' }
+            'reparse-point-refused'              { 'reparse-point-blocked' }
+            'hermes-active-profile-reparse'      { 'reparse-point-blocked' }
+            'hermes-home-missing'                { 'hermes-not-installed' }
+            'hermes-home-not-directory'          { 'hermes-root-not-directory' }
+            'hermes-non-default-active-profile'  { 'hermes-non-default-profile-unsupported' }
+            default                              { $reason }
         }
     }
 
     return [pscustomobject]@{
-        Path      = $defaultPath
-        Installed = $true
-        Blocked   = $false
-        Reason    = $null
+        Path              = $ctx.ProfileRoot
+        DefaultRoot       = $ctx.DefaultRoot
+        RelativeRootLabel = $ctx.RelativeRootLabel
+        Profile           = $ctx.Profile
+        IsDefault         = $ctx.IsDefault
+        ActiveProfile     = $ctx.ActiveProfile
+        AvailableProfiles = @($ctx.AvailableProfiles)
+        Installed         = $ctx.Installed
+        Blocked           = $ctx.Blocked
+        Reason            = $reason
     }
 }
 

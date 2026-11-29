@@ -753,6 +753,95 @@ throw "Unexpected fake codex args: $joined"
     $hmApplyJson = $hmSubApply.Out | ConvertFrom-Json
     Assert-McpTest ($hmSubApply.Code -eq 0 -and $hmApplyJson.Summary.unchanged -eq 2 -and $hmSubApply.Out -notmatch 'live-hm-env|live-hm-hdr|declared-hm-env|declared-hm-hdr|Secret scan: PASS') 'Hermes Deploy -Apply -Json converges and suppresses secret/scan values'
 
+    Write-Host 'mcp-sync: Hermes multi-profile (-HermesProfile) isolation, JSON contract, and fail-closed guards'
+    $fHmMp = New-McpFixture -Name 'hm-multi-profile'
+    $hmMpRoot = Join-Path $fHmMp.Home 'AppData\Local\hermes'
+    $hmMpWorkDir = Join-Path $hmMpRoot 'profiles\work'
+    $hmMpGhostDir = Join-Path $hmMpRoot 'profiles\ghost'
+    $hmMpDeletedDir = Join-Path $hmMpRoot 'profiles\.deleted'
+    [IO.Directory]::CreateDirectory($hmMpWorkDir) | Out-Null
+    [IO.Directory]::CreateDirectory($hmMpGhostDir) | Out-Null
+    [IO.Directory]::CreateDirectory($hmMpDeletedDir) | Out-Null
+    $defaultCfgBefore = "# default profile config`nmodel: `"gpt-5`"`n"
+    Set-TestFile -Path (Join-Path $hmMpRoot 'config.yaml') -Content $defaultCfgBefore
+    Set-TestFile -Path (Join-Path $hmMpWorkDir 'config.yaml') -Content "# work profile config`nmodel: `"work-model`"`nmcp_servers:`n  custom_work:`n    command: `"node`"`n    args: [`"w.js`"]`n"
+    Set-TestFile -Path (Join-Path $hmMpGhostDir 'notes.txt') -Content "no identity`n"
+    Set-TestFile -Path (Join-Path $hmMpDeletedDir 'deleted_p') -Content "tombstone`n"
+    Set-TestFile -Path (Join-Path $hmMpRoot 'active_profile') -Content "work`n"
+
+    # Omitted -HermesProfile blocks when active_profile='work'
+    $mpOmitPlan = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes
+    Assert-McpTest ($mpOmitPlan.Summary.blocked -eq 1 -and $mpOmitPlan.Items[0].Reason -ceq 'hermes-non-default-profile-unsupported' -and $mpOmitPlan.HermesProfile -ceq 'default') 'omitted -HermesProfile preserves Phase 1 active_profile block'
+
+    # Explicit -HermesProfile default overrides sticky active_profile='work'
+    $mpDefPlan = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'default' -ExplicitProfile
+    Assert-McpTest ($mpDefPlan.Summary.add -eq 1 -and $mpDefPlan.HermesProfile -ceq 'default' -and $mpDefPlan.Items[0].Target -ceq '%LOCALAPPDATA%/hermes/config.yaml#mcp_servers.blender') 'explicit -HermesProfile default overrides sticky active_profile'
+
+    # Explicit -HermesProfile work plans profile-scoped Target, applies cleanly, isolates backup, and leaves default config.yaml untouched
+    $mpWorkPlan = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'work' -ExplicitProfile
+    Assert-McpTest ($mpWorkPlan.Summary.add -eq 1 -and $mpWorkPlan.HermesProfile -ceq 'work' -and $mpWorkPlan.Items[0].UnmanagedCount -eq 1 -and $mpWorkPlan.Items[0].Target -ceq '%LOCALAPPDATA%/hermes/profiles/work/config.yaml#mcp_servers.blender') 'explicit -HermesProfile work reports HermesProfile=work and profile-scoped Target'
+
+    $mpWorkApply = Invoke-McpDeploy -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'work' -ExplicitProfile -BackupRoot $fHmMp.Backup -DoApply
+    $workCfgAfter = [IO.File]::ReadAllText((Join-Path $hmMpWorkDir 'config.yaml'))
+    Assert-McpTest ($mpWorkApply.Summary.unchanged -eq 1 -and $mpWorkApply.HermesProfile -ceq 'work' -and $mpWorkApply.Items[0].UnmanagedCount -eq 1 -and $workCfgAfter.Contains('model: "work-model"') -and $workCfgAfter.Contains('custom_work:') -and $workCfgAfter.Contains('blender:')) 'Hermes named profile Apply merges blender while preserving work config and unmanaged server'
+    Assert-McpTest (([IO.File]::ReadAllText((Join-Path $hmMpRoot 'config.yaml'))) -ceq $defaultCfgBefore) 'Hermes named profile Apply leaves default profile config.yaml untouched'
+    Assert-McpTest ($mpWorkApply.Contains('BackupDir') -and (Test-Path -LiteralPath (Join-Path $mpWorkApply.BackupDir 'AppData\Local\hermes\profiles\work\config.yaml')) -and (-not (Test-Path -LiteralPath (Join-Path $mpWorkApply.BackupDir 'AppData\Local\hermes\config.yaml')))) 'Hermes named profile pre-Apply backup is isolated under AppData/Local/hermes/profiles/work/config.yaml'
+
+    # Subprocess CLI -HermesProfile -Json contract & array serialization
+    $mpSubWork = Invoke-TestProcess -ScriptPath (Join-Path $suiteRepo 'scripts/mcp-sync.ps1') -Arguments @('-Action', 'Status', '-RepoRoot', $fHmMp.Repo, '-HomeRoot', $fHmMp.Home, '-Platform', 'Hermes', '-HermesProfile', 'work', '-Json')
+    $mpSubWorkObj = $mpSubWork.Out | ConvertFrom-Json
+    Assert-McpTest ($mpSubWork.Code -eq 0 -and $mpSubWorkObj.HermesProfile -ceq 'work' -and $mpSubWorkObj.Items[0].Target -ceq '%LOCALAPPDATA%/hermes/profiles/work/config.yaml#mcp_servers.blender' -and ($mpSubWork.Out -match '"Platforms"\s*:\s*\[\s*"Hermes"\s*\]') -and ($mpSubWork.Out -match '"Servers"\s*:\s*\[\s*"blender"\s*\]') -and ($mpSubWork.Out -match '"Items"\s*:\s*\[')) 'subprocess mcp-sync -HermesProfile work -Json emits HermesProfile, profile-scoped Target, and JSON arrays'
+
+    $mpSubAg = Invoke-TestProcess -ScriptPath (Join-Path $suiteRepo 'scripts/mcp-sync.ps1') -Arguments @('-Action', 'Status', '-RepoRoot', $fHmMp.Repo, '-HomeRoot', $fHmMp.Home, '-Platform', 'Antigravity', '-Json')
+    $mpSubAgObj = $mpSubAg.Out | ConvertFrom-Json
+    Assert-McpTest ($mpSubAg.Code -eq 0 -and (-not $mpSubAgObj.PSObject.Properties['HermesProfile'])) 'subprocess mcp-sync -Platform Antigravity -Json omits HermesProfile'
+
+    # Missing named profile -> not-installed / hermes-profile-not-found; Apply fails closed (single & multi-platform) without creating dir
+    $mpMissPlan = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'missing_p' -ExplicitProfile
+    Assert-McpTest ($mpMissPlan.Summary.'not-installed' -eq 1 -and $mpMissPlan.Items[0].Reason -ceq 'hermes-profile-not-found' -and $mpMissPlan.Items[0].Target -ceq '%LOCALAPPDATA%/hermes/profiles/missing_p/config.yaml#mcp_servers.blender') 'missing named profile reports not-installed / hermes-profile-not-found'
+    Assert-McpThrows { Invoke-McpDeploy -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform @('Antigravity', 'Hermes') -HermesProfile 'missing_p' -ExplicitProfile -BackupRoot $fHmMp.Backup -DoApply } 'hermes-profile-not-found' 'explicit missing named profile fails closed on Apply even in multi-platform run'
+    Assert-McpTest (-not (Test-Path -LiteralPath (Join-Path $hmMpRoot 'profiles\missing_p'))) 'failed Apply on missing named profile never creates profile directory'
+
+    # Multi-platform Apply with explicit named profile MUST also fail closed when %LOCALAPPDATA%/hermes itself is absent
+    $fHmAbsentMp = New-McpFixture -Name 'hm-absent-named-mp'
+    Assert-McpThrows { Invoke-McpDeploy -RepoRoot $fHmAbsentMp.Repo -HomeRoot $fHmAbsentMp.Home -Platform @('Antigravity', 'Hermes') -HermesProfile 'work' -ExplicitProfile -BackupRoot $fHmAbsentMp.Backup -DoApply } 'hermes-not-installed' 'explicit named profile fails closed on multi-platform Apply when Hermes root is absent'
+    Assert-McpTest ((-not (Test-Path -LiteralPath (Join-Path $fHmAbsentMp.Home '.gemini'))) -and (-not (Test-Path -LiteralPath (Join-Path $fHmAbsentMp.Home 'AppData')))) 'refused multi-platform Apply writes neither Antigravity nor Hermes files'
+
+    # Tombstoned, ghost, and reparse named profiles fail closed
+    $mpTombPlan = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'deleted_p' -ExplicitProfile
+    Assert-McpTest ($mpTombPlan.Summary.blocked -eq 1 -and $mpTombPlan.Items[0].Reason -ceq 'hermes-profile-deleted') 'tombstoned named profile blocks MCP sync with hermes-profile-deleted'
+    $mpGhostPlan = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'ghost' -ExplicitProfile
+    Assert-McpTest ($mpGhostPlan.Summary.blocked -eq 1 -and $mpGhostPlan.Items[0].Reason -ceq 'hermes-profile-no-identity') 'ghost named profile blocks MCP sync with hermes-profile-no-identity'
+
+    $hmMpJuncTarget = Join-Path $fHmMp.Root 'mp-junc-target'
+    Set-TestFile -Path (Join-Path $hmMpJuncTarget 'config.yaml') -Content "model: outside`n"
+    New-Item -ItemType Junction -Path (Join-Path $hmMpRoot 'profiles\junc_p') -Target $hmMpJuncTarget | Out-Null
+    $mpJuncPlan = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'junc_p' -ExplicitProfile
+    Assert-McpTest ($mpJuncPlan.Summary.blocked -eq 1 -and $mpJuncPlan.Items[0].Reason -ceq 'reparse-point-blocked') 'junction named profile blocks MCP sync with reparse-point-blocked'
+
+    # Invalid / reserved -HermesProfile throws
+    foreach ($badProf in @('hermes', 'test', 'tmp', 'root', 'sudo', 'UPPER', '../escape', '')) {
+        Assert-McpThrows { Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile $badProf -ExplicitProfile } 'hermes-profile-name-invalid' "rejects invalid/reserved -HermesProfile '$badProf'"
+    }
+
+    # Env overrides still block even with explicit -HermesProfile work
+    $savedHmHome2 = $env:HERMES_HOME
+    $savedHmSuf2 = $env:HERMES_DATA_DIR_SUFFIX
+    try {
+        $env:HERMES_DATA_DIR_SUFFIX = '-dev'
+        $mpEnvSuf = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'work' -ExplicitProfile
+        Assert-McpTest ($mpEnvSuf.Summary.blocked -eq 1 -and $mpEnvSuf.Items[0].Reason -ceq 'hermes-home-override-unsupported') 'HERMES_DATA_DIR_SUFFIX still blocks explicit -HermesProfile work'
+        $env:HERMES_DATA_DIR_SUFFIX = $null
+
+        $env:HERMES_HOME = Join-Path $fHmMp.Root 'other-hermes'
+        $mpEnvHome = Get-McpPlan -RepoRoot $fHmMp.Repo -HomeRoot $fHmMp.Home -Platform Hermes -HermesProfile 'work' -ExplicitProfile
+        Assert-McpTest ($mpEnvHome.Summary.blocked -eq 1 -and $mpEnvHome.Items[0].Reason -ceq 'hermes-home-override-unsupported') 'mismatched HERMES_HOME still blocks explicit -HermesProfile work'
+    }
+    finally {
+        $env:HERMES_HOME = $savedHmHome2
+        $env:HERMES_DATA_DIR_SUFFIX = $savedHmSuf2
+    }
+
     Write-Host "mcp-sync tests: PASS ($script:McpTestAssertions assertions)"
 }
 finally {
