@@ -259,6 +259,12 @@ pwsh -NoProfile -File scripts/run-tests.ps1 -Suite repository-policy
 CI 同款的全量验证入口是 `scripts/run-repository-validation.ps1`（PowerShell 与 Python 语法、gitleaks 校验、build、秘密扫描、
 doctor、manifest 一致性、全部测试套件、危险文件检查与干净树，逐 gate 执行；GitHub Actions 使用 `actions/cache@v4` 按 `tools/gitleaks/gitleaks.lock.json` 缓存固定版本 gitleaks，仍通过 `install-gitleaks.ps1` 执行压缩包与可执行文件双重 SHA-256 校验）。
 
+从 Hermes 会话运行本地门禁时，若隔离测试中的临时 Home 被报告为 `HERMES_HOME` 覆盖，先检查是否继承了真实会话的环境变量。在**单独的 PowerShell 进程**内清除覆盖，再运行门禁；不要修改系统环境、真实 Profile 或放宽保护。`agent-dotfiles`、`mcp-sync`、`doctor` 三个套件在去掉继承的覆盖后均通过。
+
+```powershell
+pwsh -NoProfile -Command 'Remove-Item Env:HERMES_HOME, Env:HERMES_DATA_DIR_SUFFIX -ErrorAction SilentlyContinue; & ./scripts/run-repository-validation.ps1; exit $LASTEXITCODE'
+```
+
 config-sync 测试的 repo/home/backup fixtures 位于忽略的 `tmp/tests/config-sync/<run-id>/`。
 正常失败会先在 `receipts/` 保存小型记录再清理；超时或跳过 finalization 的子进程保留其所属目录。
 父进程退出和输出排空不证明所有 writer 已停止；`cleanup_requested` 只表示清理意图。
@@ -583,7 +589,8 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 dashboard -Check
 - **仅限本机回环与 CSRF 防护**：服务端仅绑定 `127.0.0.1`（拒绝非回环主机），运行时状态 `server.json` 仅写入仓库下忽略的 `tmp/dashboard/`（拒绝符号链接/重解析点）。每次启动生成随机会话 Token（`X-Dashboard-Token`），所有 `POST` 请求必须同时通过 Token、`Host` 与 `Origin` 校验（不匹配返回 HTTP 403），前端所有文件严格禁止使用 `innerHTML` / `outerHTML` 插入非信任文本，API 响应与复制指令均对用户主目录与仓库绝对路径做脱敏处理。
 - **强制先预览后确认（DryRun -> Apply）**：所有写入本机的同步按钮（Codex 完整/仅技能同步、Antigravity 全局规则/插件部署、Hermes `SOUL.md` 规则/共享技能同步、受管 MCP 同步）只能先触发 `-DryRun` 预览（其中 `codex-skills`、`antigravity-config`、`hermes-config`、`hermes-skills` 与 `mcp` 消费结构化 `-Json` 输出）。预览成功后生成绑定当前 `git HEAD`、受管工作区源码指纹（含 `hermes/`）与所选 `hermes_profile`、300 秒有效且原子单次消费的 `preview_id`；若出现 `blocked`、Hermes `not-installed`、需重建插件包、当前已全部同步无变更或提交记录/受管源码指纹/profile 发生变化，Apply 按钮保持禁用或被后端拒绝。只有在预览无阻塞、存在待变更项且人工勾选确认框后，才允许执行对应的 `-Apply`，完成后自动刷新状态读回。
 - **高风险操作边界**：Git 提交/推送、`config push`（本机回抓）、`-Retire`（删除旧技能）以及 Hermes 第三方非内置插件安装/启停不提供面板一键写入，仍须在 AI 对话或原生 CLI 中审查后执行。
-- 回归测试：`pwsh -NoProfile -File scripts/run-tests.ps1 -Suite dashboard`（或直接运行 `pwsh -NoProfile -File tests/dashboard.tests.ps1`）会同时执行 `tests/dashboard_server_test.py` 单元测试与隔离 PowerShell 集成测试。
+- **Hermes Profile 切换**：同步卡和「待关注」中的同步提示只接纳当前选择的最新状态请求；较早返回的成功或错误不会覆盖新结果。Hermes 规则、技能和三端 MCP 的历史预览仍可查看，但 Profile 不匹配时不能确认写入；切回原选择也仍受有效期、单次使用及源码指纹检查约束。「默认保护」与显式 `default` 是不同选择。若只想同步 Hermes 的 MCP，使用[新机手册](ONBOARD_NEW_MACHINE.md)中的 `-Platform Hermes` 命令，不使用看板的三端 MCP 按钮。
+- 回归测试：`pwsh -NoProfile -File scripts/run-tests.ps1 -Suite dashboard`（或直接运行 `pwsh -NoProfile -File tests/dashboard.tests.ps1`）执行 Python 单元测试与隔离 PowerShell 集成测试。另用 `node --test tests/dashboard_hermes_profile.test.cjs` 运行前端 Profile 回归（Node.js 20+，无 npm 依赖；目前需单独运行，不属于 `Validate`）。
 
 ---
 

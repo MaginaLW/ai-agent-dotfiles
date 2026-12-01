@@ -952,7 +952,10 @@ class DashboardServerTests(unittest.TestCase):
             st_s, _, raw_s = self._request(port, "GET", "/api/sync-status?refresh=1")
             self.assertEqual(st_s, 200)
             sync = json.loads(raw_s.decode("utf-8"))
-            self.assertEqual(sync["attention"], [])
+            _, _, raw_overview = self._request(port, "GET", "/api/overview")
+            overview = json.loads(raw_overview.decode("utf-8"))
+            self.assertFalse(any(c["title"] == "三端状态检查报错" for c in overview["attention"]))
+            self.assertEqual([c["title"] for c in sync["attention"]], ["三端状态检查报错"])
             self.assertEqual(sync["summary_level"], "error")
             self.assertIn("仅本机存在", sync["config"]["summary_zh"])
             self.assertIn("外部插件受阻", sync["antigravity"]["summary_zh"])
@@ -965,6 +968,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(st_s2, 200)
             sync2 = json.loads(raw_s2.decode("utf-8"))
             self.assertEqual(sync2["summary_level"], "warn")
+            self.assertEqual([c["title"] for c in sync2["attention"]], ["三端配置存在差异或异常"])
 
             # Newer passing run on main suppresses older main failure in _compute_attention
             with mock.patch("dashboard.server.shutil.which", return_value="gh"):

@@ -118,7 +118,6 @@ class DashboardApp:
         self._watched_manifests: list[Path] = []
         self._sync_status_cache: dict[str, Any] | None = None
         self._sync_status_cache_by_profile: dict[str, dict[str, Any]] = {}
-        self._last_sync_status: dict[str, Any] | None = None
         self._github_cache: dict[str, Any] | None = None
         self._skills_catalog_cache = SkillsCatalogCache()
 
@@ -204,9 +203,8 @@ class DashboardApp:
         with self._lock:
             active_job = self._active_job_summary_locked()
             recent_jobs = [self._jobs[jid].to_summary() for jid in reversed(self._job_order[-10:])]
-            sync_cached = self._last_sync_status if self._last_sync_status is not None else self._sync_status_cache
             gh_cached = self._github_cache
-        attention = compute_attention(repo, status_doc, sync_cached, gh_cached, self.sanitizer)
+        attention = compute_attention(repo, status_doc, gh_cached, self.sanitizer)
         return {
             "generated_at": utc_now_iso(),
             "repo": repo,
@@ -287,7 +285,6 @@ class DashboardApp:
         with self._lock:
             self._sync_status_cache = None
             self._sync_status_cache_by_profile.clear()
-            self._last_sync_status = None
 
     def get_sync_status(self, refresh: bool = False, hermes_profile: str = "") -> dict[str, Any]:
         profile = validate_hermes_profile(hermes_profile)
@@ -322,7 +319,6 @@ class DashboardApp:
         result = parse_sync_status_payload(res, self.sanitizer, hermes_profile=profile)
         with self._lock:
             self._sync_status_cache_by_profile[profile] = result
-            self._last_sync_status = result
             if profile == "":
                 self._sync_status_cache = result
         return result
@@ -567,7 +563,6 @@ class DashboardApp:
         def _after(job: JobRecord, res: RunResult, _output_sanitized: str) -> None:
             self._sync_status_cache = None
             self._sync_status_cache_by_profile.clear()
-            self._last_sync_status = None
             if res.exit_code == 0:
                 job.summary_zh = f"{label_zh} 成功，已刷新三端状态缓存"
 

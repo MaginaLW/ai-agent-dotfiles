@@ -2,6 +2,10 @@
 
 Removed code and docs stay in Git history. This page says where to find them.
 
+## Hermes Profile follow-up (2026-12-02)
+
+- Dashboard now ignores stale sync responses and derives sync-related attention from the selected profile's response rather than a shared overview cache. Hermes rules, shared skills, and three-host MCP history are view-only when reopened under a different profile selection. The new-machine guide separates Hermes-only MCP from three-host rollout and carries the same explicit profile through verification. Four Node regressions and the isolated browser `work` / `studio` DryRun path passed; the browser sent zero Apply requests. No live Hermes state or managed manifest changed.
+
 ## Recent merged PRs and verification milestones (PRs #51–#67 & Hermes Phases 1–2, 2026-11)
 
 - **Teamwork, Swarm, and Grill-Me collaboration (PRs #51, #53, #56):** PR #51 (`1eabe05`, head `68b8923`, PR run `45242905682`, merge run `45243874138`) landed the Swarm/Teamwork/Grill-Me baseline; PR #53 (`d430500`, run `45296135807`) added automatic native Codex Goal assurance (`get_goal` / `create_goal`); PR #56 (`7c1fcb8`, run `45435806998`) fixed protocol edge cases, `security-ownership-map` UTF-8/`cp1252`/decay/UTC handling, and expanded Python tests. Live-deployed script verification on 2026-11-25 passed against `codex-cli 0.171.0` and `~/.codex/prompts/teamwork.md` (SHA-256 `891F02F8C6D45B2AB0F5AB4F597D4024B8386EA9CB8556402AEFD621871A2932`): 2-wave `waves.py`, `coordination.py --reuse` sibling `board-server.json`, `/api/health` (`uiGets: 1`, `statePolls: 1 -> 2`, `eventCount: 6`), `run.py status`, and `--archive` replay.
