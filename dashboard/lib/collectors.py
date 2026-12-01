@@ -670,29 +670,30 @@ def collect_github_status(
     }
 
 
+def compute_sync_attention(level: str, summary: str, sanitizer: PathSanitizer) -> list[dict[str, Any]]:
+    """Build attention cards for one sync response, not the shared overview."""
+    if level not in ("warn", "error"):
+        return []
+    return [{
+        "level": level,
+        "title": "三端配置存在差异或异常" if level == "warn" else "三端状态检查报错",
+        "detail": sanitizer.sanitize_str(summary),
+        "action_type": "preview" if level == "warn" else "doctor",
+        "action_label": "前往同步预览" if level == "warn" else "运行健康体检",
+        "ai_prompt": sanitizer.sanitize_str(
+            f"请帮我分析 ai-agent-dotfiles 当前三端（Codex / Antigravity / Hermes）同步状态（{summary}），判断是否需要执行同步并给出最小安全操作。"
+        ),
+    }]
+
+
 def compute_attention(
     repo: dict[str, Any],
     status_doc: dict[str, Any],
-    sync_cached: dict[str, Any] | None,
     gh_cached: dict[str, Any] | None,
     sanitizer: PathSanitizer,
 ) -> list[dict[str, Any]]:
-    """Prioritize actionable attention cards from sync drift, CI failures, dirty workspace, and active tasks."""
+    """Prioritize attention cards from CI failures, dirty workspace, and active tasks."""
     cards: list[dict[str, Any]] = []
-
-    if sync_cached is not None:
-        lvl = sync_cached.get("summary_level")
-        if lvl in ("warn", "error"):
-            cards.append({
-                "level": lvl,
-                "title": "三端配置存在差异或异常" if lvl == "warn" else "三端状态检查报错",
-                "detail": sanitizer.sanitize_str(str(sync_cached.get("summary_zh") or "请先运行预览或体检排查。")),
-                "action_type": "preview" if lvl == "warn" else "doctor",
-                "action_label": "前往同步预览" if lvl == "warn" else "运行健康体检",
-                "ai_prompt": sanitizer.sanitize_str(
-                    f"请帮我分析 ai-agent-dotfiles 当前三端（Codex / Antigravity / Hermes）同步状态（{sync_cached.get('summary_zh', '')}），判断是否需要执行同步并给出最小安全操作。"
-                ),
-            })
 
     if gh_cached and gh_cached.get("available"):
         latest_by_branch: dict[str, dict[str, Any]] = {}

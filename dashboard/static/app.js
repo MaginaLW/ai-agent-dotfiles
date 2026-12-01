@@ -12,6 +12,7 @@ const state = {
   jobPollTimer: null,
   overview: null,
   syncStatus: null,
+  syncStatusRequestId: 0,
   github: null,
   testSuites: null,
   jobs: [],
@@ -192,12 +193,23 @@ function updateActionDisabledState() {
   syncApplyButtonState();
 }
 
+function isHermesSyncTarget(target) {
+  return target === "hermes-config" || target === "hermes-skills" || target === "mcp";
+}
+
+function matchesPreviewProfile(preview) {
+  return !isHermesSyncTarget(preview.target) || (preview.hermes_profile ?? "") === state.hermesProfile;
+}
+
+function canConfirmPreview(preview) {
+  return Boolean(preview && preview.can_apply === true && matchesPreviewProfile(preview));
+}
+
 function syncApplyButtonState() {
   const btn = byId("applyPreviewBtn");
   const cb = byId("previewConfirmCheckbox");
   const preview = state.currentPreviewJob && state.currentPreviewJob.preview;
-  const canApply = Boolean(preview && preview.can_apply === true && cb.checked && !isJobBusy());
-  btn.disabled = !canApply;
+  btn.disabled = !(canConfirmPreview(preview) && cb.checked && !isJobBusy());
 }
 
 function renderHeaderAndKpis() {
@@ -1221,8 +1233,8 @@ function openPreviewModal(job) {
   const preview = job.preview || {};
   const targetLabel = TARGET_LABELS[preview.target] || preview.target || job.label_zh || "同步预览";
   byId("previewModalTitle").textContent = "同步预览：" + targetLabel;
-  const profileMeta = (preview.target === "hermes-config" || preview.target === "hermes-skills" || preview.hermes_profile)
-    ? ("Hermes Profile " + (preview.hermes_profile || "default") + " · ")
+  const profileMeta = isHermesSyncTarget(preview.target)
+    ? ("Hermes Profile " + (preview.hermes_profile || "default（默认保护）") + " · ")
     : "";
   byId("previewModalMeta").textContent = (preview.environment ? ("环境 " + preview.environment + " · ") : "")
     + profileMeta
@@ -1231,6 +1243,9 @@ function openPreviewModal(job) {
 
   const alertBox = byId("previewAlertBox");
   alertBox.replaceChildren();
+  if (!matchesPreviewProfile(preview)) {
+    alertBox.append(el("div", "预览的 Hermes Profile 与当前选择不一致。请按当前选择重新预览。", "notice warn"));
+  }
   const isBlocked = preview.blocked != null
     ? Boolean(preview.blocked)
     : (preview.items || []).some(it => it.action === "blocked");
@@ -1280,8 +1295,8 @@ function openPreviewModal(job) {
 
   const cb = byId("previewConfirmCheckbox");
   cb.checked = false;
-  cb.disabled = !(preview.can_apply === true);
-  byId("previewConfirmLabel").style.display = preview.can_apply === true ? "flex" : "none";
+  cb.disabled = !canConfirmPreview(preview);
+  byId("previewConfirmLabel").style.display = cb.disabled ? "none" : "flex";
   syncApplyButtonState();
   byId("previewModalBackdrop").classList.add("open");
 }
@@ -1381,7 +1396,7 @@ async function triggerPreview(target, environment, hermesProfile) {
   try {
     const payload = { target, environment };
     const profile = typeof hermesProfile === "string" ? hermesProfile : "";
-    if (profile && (target === "hermes-config" || target === "hermes-skills" || target === "mcp")) {
+    if (profile && isHermesSyncTarget(target)) {
       payload.hermes_profile = profile;
     }
     const res = await apiPost("/api/sync/preview", payload);
@@ -1401,7 +1416,7 @@ async function triggerPreview(target, environment, hermesProfile) {
 
 async function triggerApply() {
   const preview = state.currentPreviewJob && state.currentPreviewJob.preview;
-  if (!preview || !preview.can_apply || !byId("previewConfirmCheckbox").checked) return;
+  if (!canConfirmPreview(preview) || !byId("previewConfirmCheckbox").checked || isJobBusy()) return;
   try {
     const res = await apiPost("/api/sync/apply", {
       preview_id: preview.preview_id,
@@ -1448,23 +1463,26 @@ async function refreshOverview() {
 }
 
 async function refreshSyncStatus(force, syncOverview = force) {
+  const requestId = ++state.syncStatusRequestId;
+  const profile = state.hermesProfile;
+  const isCurrent = () => requestId === state.syncStatusRequestId && profile === state.hermesProfile;
+  const params = new URLSearchParams();
+  if (force) params.set("refresh", "1");
+  if (profile) params.set("hermes_profile", profile);
+  const qs = params.toString();
   try {
-    const params = new URLSearchParams();
-    if (force) params.set("refresh", "1");
-    if (state.hermesProfile) params.set("hermes_profile", state.hermesProfile);
-    const qs = params.toString();
     const data = await apiGet("/api/sync-status" + (qs ? ("?" + qs) : ""));
+    if (!isCurrent()) return;
     state.syncStatus = data;
-    renderHeaderAndKpis();
-    renderAttention();
-    renderSyncSection();
-    if (syncOverview) await refreshOverview();
   } catch (err) {
+    if (!isCurrent()) return;
     state.syncStatus = { ok: false, summary_level: "error", summary_zh: "同步状态读取失败：" + err.message };
-    renderHeaderAndKpis();
-    renderAttention();
-    renderSyncSection();
+    syncOverview = false;
   }
+  renderHeaderAndKpis();
+  renderAttention();
+  renderSyncSection();
+  if (syncOverview) await refreshOverview();
 }
 
 async function refreshGithub(force, syncOverview = force) {

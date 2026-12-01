@@ -15,6 +15,7 @@ import uuid
 from dashboard.lib.collectors import (
     ACTION_ZH_MAP,
     ALLOWED_ENVIRONMENTS,
+    compute_sync_attention,
     extract_json_payload,
     utc_now_iso,
 )
@@ -299,7 +300,7 @@ def parse_sync_status_payload(
                 "summary_zh": "Hermes 非内置插件状态不可用",
             },
             "mcp": {"items": [], "summary": None, "summary_zh": "MCP 状态不可用"},
-            "attention": [],
+            "attention": compute_sync_attention("error", "无法解析三端同步状态输出", sanitizer),
             "raw_sanitized": raw_sanitized,
             "error": sanitizer.sanitize_str(res.error or "status -Json 未返回有效 JSON"),
         }
@@ -743,7 +744,7 @@ def parse_sync_status_payload(
             "error": mcp_raw.get("Error") if isinstance(mcp_raw, dict) else None,
             "summary_zh": mcp_summary_zh,
         },
-        "attention": [],
+        "attention": compute_sync_attention(summary_level, summary_zh, sanitizer),
         "raw_sanitized": raw_sanitized,
         "error": None if res.exit_code == 0 else sanitizer.sanitize_str(res.error or f"status exited with {res.exit_code}"),
     }
