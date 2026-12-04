@@ -216,6 +216,18 @@ class WorkflowCLI(unittest.TestCase):
                  "--member", f"A={ac_outbox}", ok=False)
         self.assertFalse(ac_board.parent.exists())
 
+        if os.name == "nt":
+            target = self.root / "junc-target"
+            target.mkdir()
+            broken = self.root / "broken-junc"
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(broken), str(target)],
+                           check=True, capture_output=True)
+            target.rmdir()
+            dest_err = self.cli(self.root, "init", str(broken), "--name", "broken-dest", ok=False)
+            self.assertIn("choose a new run directory", dest_err)
+            anc_err = self.cli(self.root, "init", str(broken / "sub" / "board"), "--name", "broken-anc", ok=False)
+            self.assertIn("filesystem links", anc_err)
+
     def test_assign_rejects_lead_and_sync_depends_lifecycle(self):
         for bad_args in (
             ("--to", "Lead"),
@@ -255,11 +267,18 @@ class WorkflowCLI(unittest.TestCase):
             self.assertRegex(key, coordination.ACTOR_NAME_RE)
             self.assertTrue(key.startswith("sync-"))
 
-        # Second sync-depends skips all tasks idempotently.
+        # Second sync-depends skips all tasks idempotently, including when --manifest follows sync-depends.
         second = self.cli(self.board / "members" / "Lead", "publish", "--manifest", str(self.manifest),
                           "sync-depends", "--plan", str(plan_path))
         self.assertEqual(second["published"], [])
         self.assertEqual(second["skipped"], ["plan", "task:alpha", "beta"])
+        after_sub = self.cli(self.board / "members" / "Lead", "publish", "sync-depends",
+                             "--manifest", str(self.manifest), "--plan", str(plan_path))
+        self.assertEqual(after_sub["published"], [])
+        self.assertEqual(after_sub["skipped"], ["plan", "task:alpha", "beta"])
+        missing_manifest_err = self.cli(self.board / "members" / "Lead", "publish", "sync-depends",
+                                        "--plan", str(plan_path), ok=False)
+        self.assertIn("--manifest", missing_manifest_err)
 
         # Reject conflicting extra board dependency without writing partial updates.
         plan_path.write_text(json.dumps({

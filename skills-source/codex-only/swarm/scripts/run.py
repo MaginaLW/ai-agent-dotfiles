@@ -49,7 +49,7 @@ def initialize(directory, name, members):
     name = coordination._plain_string(name, "run")
     if _is_appcontainer_temp(destination):
         raise ValueError("choose a non-AppContainer run directory (avoid Windows sandbox AC\\Temp)")
-    if destination.exists() or destination.is_symlink():
+    if os.path.lexists(destination):
         raise ValueError("choose a new run directory")
     actors = {}
     local = []
@@ -83,7 +83,7 @@ def initialize(directory, name, members):
                     or any(coordination._same_path(other, parent) for parent in outbox.parents)):
                 raise ValueError("members need disjoint outboxes")
     ancestor = destination.parent
-    while not (ancestor.exists() or ancestor.is_symlink()):
+    while not os.path.lexists(ancestor):
         parent = ancestor.parent
         if parent == ancestor:
             break
@@ -397,7 +397,7 @@ def main(argv=None):
     status.add_argument("--actor", help="filter to one actor name")
     status.add_argument("--include-text", action="store_true", help="include full text on pending/recent events")
     pub = commands.add_parser("publish")
-    pub.add_argument("--manifest", type=Path, required=True)
+    pub.add_argument("--manifest", type=Path)
     kinds = pub.add_subparsers(dest="kind", required=True)
     for kind in ("assign", "depends", "submit", "changes", "approve", "release"):
         item = kinds.add_parser(kind)
@@ -419,7 +419,10 @@ def main(argv=None):
                 item.add_argument("--input", action="append", metavar="TASK=SHA256")
     sync_depends = kinds.add_parser("sync-depends", help="mirror plan.json depends_on edges as Lead")
     sync_depends.add_argument("--plan", required=True, type=Path)
+    sync_depends.add_argument("--manifest", type=Path, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.command == "publish" and not getattr(args, "manifest", None):
+        pub.error("the following arguments are required: --manifest")
     try:
         if args.command == "init":
             result = initialize(args.directory, args.name, args.member)
