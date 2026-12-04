@@ -27,7 +27,7 @@ $CodexOutputRoot = Join-Path $RepoRoot 'codex/skills'
 $ManifestOutputRoot = Join-Path $RepoRoot 'manifests'
 Assert-DisjointBuildRoots -Roots @($SourceRoot,$CodexOutputRoot,$ManifestOutputRoot)
 
-$script:RuntimeExcludePatterns = @('CREATION-LOG.md')
+$script:RuntimeExcludePatterns = @('CREATION-LOG.md', '*.pyc', '*.pyo')
 function Copy-SkillDirectory {
     param(
         [Parameter(Mandatory)] [System.IO.DirectoryInfo] $Source,
@@ -35,6 +35,11 @@ function Copy-SkillDirectory {
     )
     $destination = Join-Path $DestinationRoot $Source.Name
     Copy-SkillTree -SourceRoot $Source.FullName -DestinationRoot $destination
+    foreach ($dir in @(Get-ChildItem -LiteralPath $destination -Directory -Recurse -Force | Where-Object { $_.Name -ieq '__pycache__' })) {
+        if (Test-Path -LiteralPath $dir.FullName) {
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+        }
+    }
     foreach ($file in @(Get-ChildItem -LiteralPath $destination -File -Recurse -Force)) {
         $leaf = $file.Name
         if (@($script:RuntimeExcludePatterns | Where-Object { $leaf -like $_ }).Count -gt 0) {

@@ -26,11 +26,11 @@ from coordination import _addressed_mail, _matches_receipt, _unique_events, deli
 
 
 def current_actor(manifest: board.Manifest) -> str:
-    directory = Path.cwd()
+    directory = Path(os.path.abspath(os.path.normpath(os.fspath(Path.cwd()))))
     for name, outbox in manifest.actors.items():
-        if directory == outbox and board._is_directory_no_symlink(outbox):
+        if board._same_path(directory, outbox) and board._is_directory_no_symlink(outbox):
             return name
-    raise board.BoardError("run the command from your own manifest actor directory")
+    raise board.BoardError(f"run the command from your own manifest actor directory (current cwd: {directory})")
 
 
 def _thread_of(events: list[dict], root: str) -> list[dict]:
@@ -50,7 +50,10 @@ def _thread_of(events: list[dict], root: str) -> list[dict]:
 
 def _same_request(existing: dict, candidate: dict) -> dict:
     if {k: v for k, v in existing.items() if k != "at"} != {k: v for k, v in candidate.items() if k != "at"}:
-        raise board.BoardError(f"event id already has a different payload: {candidate['id']}")
+        raise board.BoardError(
+            f"event id already has a different payload: {candidate['id']} "
+            "(use a distinct task-scoped --id such as <task>-<step> for a new operation)"
+        )
     return existing
 
 

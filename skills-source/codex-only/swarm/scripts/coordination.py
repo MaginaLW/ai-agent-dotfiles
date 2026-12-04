@@ -15,6 +15,8 @@ import re
 import shutil
 import stat
 import sys
+
+sys.dont_write_bytecode = True
 import tempfile
 import threading
 import urllib.error
@@ -254,7 +256,10 @@ def _validate_event(
         if reviewer is not None and (not isinstance(reviewer, str) or reviewer not in actors):
             raise ValueError("reviewer must be a plain known actor name")
         if owner == LEAD or reviewer == LEAD:
-            raise ValueError("owner and reviewer must be plain executors")
+            raise ValueError(
+                "Lead is the coordinator and cannot be assigned as owner or reviewer "
+                "(owner and reviewer must be plain executors)"
+            )
         if reviewer == owner:
             raise ValueError("reviewer must be independent of the owner")
     elif event_type in COMMUNICATION_TYPES:

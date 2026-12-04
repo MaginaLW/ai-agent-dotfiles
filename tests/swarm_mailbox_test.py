@@ -68,7 +68,9 @@ class SwarmMailboxTests(unittest.TestCase):
 
         reply = self.invoke("B", "reply", event_id, "--text", "Checked")
         self.assertEqual(self.invoke("B", "reply", event_id, "--text", "Checked"), reply)
-        self.assertIn("different payload", self.invoke("B", "reply", event_id, "--text", "Other", fail=True))
+        err_reply = self.invoke("B", "reply", event_id, "--text", "Other", fail=True)
+        self.assertIn("different payload", err_reply)
+        self.assertIn("<task>-<step>", err_reply)
         self.assertEqual(self.invoke("A", "inbox")["messages"], [{"state": "pending", "event": reply}])
         self.invoke("A", "ack", reply["id"])
         status = self.invoke("A", "status", event_id)
@@ -95,7 +97,9 @@ class SwarmMailboxTests(unittest.TestCase):
         event_id = original["id"]
         for actor in ("Lead", "A"):
             self.assertIn("addressed recipient", self.invoke(actor, "ack", event_id, fail=True))
-        self.assertIn("own manifest actor directory", self.invoke("outside", "ack", event_id, fail=True))
+        outside_err = self.invoke("outside", "ack", event_id, fail=True)
+        self.assertIn("own manifest actor directory", outside_err)
+        self.assertIn(str(self.root), outside_err)
         self.assertIn("different recipient", self.send(recipient="A", fail=True))
         self.assertIn("unknown actor", self.send(recipient="C", fail=True))
         self.write_legacy("Lead", "foreign.json", id="bad-reader", type="ack", to="A", replyTo=event_id)

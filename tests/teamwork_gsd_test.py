@@ -84,7 +84,18 @@ class TeamworkCLI(unittest.TestCase):
 
     def test_gsd_waves_and_conflicts(self):
         self.write(task("join", ["b", "c"]), task("c", ["a"]), task("b"), task("a"))
-        self.assertEqual(self.query(live=False)["waves"], [["a", "b"], ["c"], ["join"]])
+        no_files = self.query(live=False)
+        self.assertEqual(no_files["waves"], [["a", "b"], ["c"], ["join"]])
+        self.assertTrue(any("files_modified" in w for w in no_files["warnings"]))
+        self.write(
+            task("join", ["b", "c"], files_modified=["out/join.txt"]),
+            task("c", ["a"], files_modified=["out/c.txt"]),
+            task("b", files_modified=["out/b.txt"]),
+            task("a", files_modified=["out/a.txt"]),
+        )
+        clean = self.query(live=False)
+        self.assertEqual(clean["waves"], [["a", "b"], ["c"], ["join"]])
+        self.assertEqual(clean["warnings"], [])
         for tasks, message in [
             ([task("root"), task("root")], "duplicate task"),
             ([task("join", ["missing"])], "unknown tasks"),
@@ -208,6 +219,63 @@ class TeamworkCLI(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse((skills_copy / "teamwork/scripts/__pycache__").exists())
         self.assertFalse((skills_copy / "swarm/scripts/__pycache__").exists())
+
+    def test_warnings_for_empty_files_concurrent_owners_missing_depends_and_reviewer_mismatch(self):
+        # Ordered tasks with empty files_modified must not trigger empty files_modified warning.
+        self.write(task("first"), task("second", ["first"]))
+        ordered_out = self.query(live=False)
+        self.assertEqual(ordered_out["warnings"], [])
+
+        # Unordered tasks with empty files_modified warn (including >=3 tasks).
+        self.write(task("u1"), task("u2"), task("u3"))
+        multi_empty = self.query(live=False)
+        self.assertEqual(len(multi_empty["warnings"]), 1)
+        for name in ("u1", "u2", "u3", "files_modified"):
+            self.assertIn(name, multi_empty["warnings"][0])
+
+        # With manifest: missing depends, unplanned reviewer, and concurrent same owner.
+        self.write(
+            task("root", files_modified=["r.txt"]),
+            task("left", ["root"], files_modified=["l.txt"]),
+            task("right", ["root"], files_modified=["ri.txt"]),
+        )
+        self.assign("root")
+        self.accept("root", sha("root"))
+        self.assign("left", reviewed=True)  # plan omits requires_review: true -> warning (d)
+        self.assign("right")  # same owner 'Worker' concurrently with 'left' -> warning (b)
+        res = self.query()
+        warnings = res["warnings"]
+        self.assertTrue(any("share owner" in w and "left" in w and "right" in w for w in warnings), warnings)
+        self.assertTrue(any("sync-depends --manifest" in w and "--plan" in w for w in warnings), warnings)
+        self.assertTrue(any("requires_review: true" in w and "left" in w for w in warnings), warnings)
+
+        # Even after both concurrent tasks are released, overlapping lifetimes in events still warn
+        # deterministically across live and archived manifests.
+        self.accept("left", sha("left"), inputs={"root": sha("root")}, reviewed=True)
+        self.accept("right", sha("right"), inputs={"root": sha("root")})
+        released_concurrent = self.query()
+        self.assertTrue(
+            any("share owner" in w and "left" in w and "right" in w for w in released_concurrent["warnings"]),
+            released_concurrent["warnings"],
+        )
+        archive = self.root / "archive-warnings"
+        subprocess.run([sys.executable, "-B", str(BOARD), "--manifest", str(self.manifest),
+                        "--archive", str(archive)], check=True, capture_output=True)
+        self.assertEqual(self.query(manifest=archive / "manifest.json"), released_concurrent)
+
+    def test_serial_assign_release_assign_to_same_owner_does_not_warn(self):
+        self.write(
+            task("t1", files_modified=["a.txt"]),
+            task("t2", files_modified=["b.txt"]),
+        )
+        self.assign("t1")
+        self.accept("t1", sha("t1"))
+        self.assign("t2")
+        during_t2 = self.query()
+        self.assertEqual(during_t2["warnings"], [])
+        self.accept("t2", sha("t2"))
+        after_t2 = self.query()
+        self.assertEqual(after_t2["warnings"], [])
 
     def test_gsd_frontmatter_projection_preserves_multiline_checks(self):
         # A decoded frontmatter-get response; the upstream executable round trip is separate.

@@ -4,26 +4,26 @@ Use this workflow when the user requests live collaboration. The Project Orchest
 
 ## Open a run
 
-From the installed swarm skill directory, create a new run in an existing parent directory. The command prints the manifest path and one outbox per member. Use a run directory that will survive worker cleanup. For isolated workers, pass `--member A=ABSOLUTE_EXISTING_OUTBOX` to use the directory that worker can write to in its own checkout.
+From the installed swarm skill directory, create a new run in a workspace-local gitignored scratch directory (never `$env:TEMP`, `GetTempPath()`, or Windows AppContainer sandbox `AC\Temp`, which are ephemeral or rejected by `run.py init`). `run.py init` automatically creates `Lead` as the coordinator—omit `--member Lead`, and never assign `Lead` as `--to` or `--reviewer`. The command prints the manifest path and one outbox per member. Use a run directory that will survive worker cleanup. For isolated workers, pass `--member A=ABSOLUTE_EXISTING_OUTBOX` to use the directory that worker can write to in its own checkout.
 
 ```text
 python -B scripts/run.py init RUN_DIRECTORY --name sprint --member A --member B
 python -B scripts/coordination.py --manifest RUN_DIRECTORY/manifest.json --reuse
 ```
 
-`coordination.py` writes a sibling `board-server.json` next to `manifest.json` (never inside actor directories or archives) so `--reuse` returns the URL of an already healthy board server for the same manifest across turns or Goal continuations. Use `--no-server-info` to opt out. Pass the printed loopback URL as `url` below:
+Run `coordination.py --manifest ... --reuse` **first** in a foreground PTY (never via `Start-Process` or detached background wrappers) so the loopback server is listening and stays alive. `coordination.py` writes a sibling `board-server.json` next to `manifest.json` (never inside actor directories or archives) so `--reuse` returns the URL of an already healthy board server for the same manifest across turns or Goal continuations. Use `--no-server-info` to opt out. Only **after** the server prints its loopback URL, pass it to `open_in_codex` (and **omit `tabId`**):
 
 ```text
 mcp__codex_app__open_in_codex({target: {type: "browser", url}, placement: "right"})
 ```
 
-The panel polls `/api/state` read-only. For dependency status, run `python scripts/waves.py plan.json --manifest MANIFEST` from the Teamwork skill directory using the run's actual file paths. If the panel opener is unavailable, give the user the printed URL to open manually.
+The panel polls `/api/state` read-only. For dependency status, run `python -B scripts/waves.py plan.json --manifest MANIFEST` from the Teamwork skill directory using the run's actual file paths. If the panel opener is unavailable, give the user the printed URL to open manually.
 
 ### Wait for a queued open
 
 A `queued` result means the host accepted the open request. Keep that single request pending and wait for the current chat to be visible; ask the user to bring the chat forward if needed. Reserve `cua_repl` for a separate task that requires direct UI interaction.
 
-Confirm loading via `python -B SWARM/scripts/run.py status --manifest MANIFEST` or `GET <url>api/health`: check `server.running: true`, `uiGets >= 1`, and `statePolls >= 1` (and that `eventCount` / `lastStateAt` reflects newly written receipts). If local HTTP probing is unavailable, ask the user to confirm the panel is visible and check task state via `run.py status`.
+Confirm loading via `python -B SWARM/scripts/run.py status --manifest MANIFEST` or `GET <url>api/health`: check `server.running: true`, `server.panelLoaded: true` (`uiGets >= 1` and `statePolls >= 1`, and that `eventCount` / `lastStateAt` reflects newly written receipts). If local HTTP probing is unavailable, ask the user to confirm the panel is visible and check task state via `run.py status`.
 
 ## Inspect status
 
@@ -35,13 +35,13 @@ python -B SWARM/scripts/run.py status --manifest MANIFEST [--task TASK] [--actor
 
 ## Post and receive
 
-Run writer commands **from your assigned outbox**. Use absolute paths for the script, manifest and artifact. The CLI derives the member from the working directory. Host write permissions determine isolation. Choose a stable `--id` for each distinct operation and reuse it when retrying that operation.
+Run writer commands **from your assigned outbox**. Use absolute paths for the script, manifest and artifact. The CLI derives the member from the working directory. Host write permissions determine isolation. Choose a stable, task-scoped `--id` (such as `<task>-msg1`, `<task>-assign`, `<task>-v1`, `<task>-r1`, `<task>-release`) for each distinct operation and reuse it only when retrying that exact operation.
 
 ```text
-python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST send --to B --task build --id question1 --text "Ready to review?"
+python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST send --to B --task build --id build-q1 --text "Ready to review?"
 python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST inbox --availability idle --wait-seconds 30
-python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST reply A/message/question1 --text "Reviewing it now"
-python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST status A/message/question1
+python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST reply A/message/build-q1 --text "Reviewing it now"
+python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST status A/message/build-q1
 ```
 
 The sender runs the first and last commands. The recipient runs the middle commands. A busy recipient can call `inbox --availability busy` to see its pending count. An idle read exposes message bodies; `ack EVENT_ID` and `reply EVENT_ID` record the actual recipient's action. A stopped worker sees its messages when it next starts.
@@ -49,15 +49,16 @@ The sender runs the first and last commands. The recipient runs the middle comma
 Use `run.py publish --manifest MANIFEST` followed by the appropriate operation below. The publisher hashes the actual artifact bytes. A change followed by a fix needs a fresh submit event and another review.
 
 ```text
-assign  --task build --id assign1 --to A --reviewer B
-submit  --task build --id v1 --artifact FILE --text "Evidence from normal entry point"
-changes --task build --id r1 --submission A/submit/v1 --artifact FILE --text "Failed check and expected outcome"
-submit  --task build --id v2 --artifact FILE --text "Fix and retest evidence"
-approve --task build --id r2 --submission A/submit/v2 --artifact FILE --text "Independently repeated the check"
-release --task build --id done --submission A/submit/v2 --artifact FILE --text "Accepted artifact and review"
+sync-depends --plan plan.json
+assign  --task build --id build-assign  --to A --reviewer B
+submit  --task build --id build-v1      --artifact FILE --text "Evidence from normal entry point"
+changes --task build --id build-r1      --submission A/submit/build-v1 --artifact FILE --text "Failed check and expected outcome"
+submit  --task build --id build-v2      --artifact FILE --text "Fix and retest evidence"
+approve --task build --id build-r2      --submission A/submit/build-v2 --artifact FILE --text "Independently repeated the check"
+release --task build --id build-release --submission A/submit/build-v2 --artifact FILE --text "Accepted artifact and review"
 ```
 
-The Project Orchestrator (`Lead`) issues assign and release. A submits and B reviews. For dependent tasks, `depends --task T --id KEY --on PREREQUISITE` records an edge. A submit can carry repeated `--input TASK=SHA256` pins. Teamwork uses these pins to check the actual prerequisites reviewed at a milestone.
+The Project Orchestrator (`Lead`) issues `sync-depends`, `assign`, and `release` (and cannot be assigned as `--to` or `--reviewer`). `A` submits and `B` reviews. For dependent tasks, `sync-depends --plan plan.json` mirrors `plan.json` dependencies cleanly (or `depends --task T --id T-dep --on PREREQUISITE` for a single edge). A submit can carry repeated `--input TASK=SHA256` pins. Teamwork uses these pins to check the actual prerequisites reviewed at a milestone.
 
 | Type | Author and meaning |
 | --- | --- |
