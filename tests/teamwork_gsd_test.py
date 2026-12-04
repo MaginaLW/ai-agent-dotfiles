@@ -88,7 +88,7 @@ class TeamworkCLI(unittest.TestCase):
         self.assertEqual(no_files["waves"], [["a", "b"], ["c"], ["join"]])
         self.assertTrue(any("files_modified" in w for w in no_files["warnings"]))
         self.write(
-            task("join", ["b", "c"], files_modified=["out/join.txt"]),
+            task("join", ["b", "c"], files_modified=["out/join.txt"], review_mode="self"),
             task("c", ["a"], files_modified=["out/c.txt"]),
             task("b", files_modified=["out/b.txt"]),
             task("a", files_modified=["out/a.txt"]),
@@ -379,6 +379,138 @@ class TeamworkCLI(unittest.TestCase):
         self.assertEqual([t["id"] for t in data["tasks"]], ["02-01-writer", "02-02-reader"])
         self.assertEqual(data["tasks"][1]["depends_on"], ["02-01-writer"])
         self.assertEqual(data["tasks"][0]["files_modified"], [])
+
+    def test_import_gsd_isolated_mode(self):
+        help_proc = subprocess.run(
+            [sys.executable, "-IB", str(GSD_IMPORT), "--help"],
+            cwd=str(self.root), capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
+        self.assertIn("phase_directory", help_proc.stdout)
+
+        phase = self.root / ".planning" / "phases" / "03-isolated"
+        phase.mkdir(parents=True)
+        (phase / "03-01-alpha-PLAN.md").write_text(
+            "---\nphase: 03-isolated\nplan: 1\ndepends_on: []\n---\n<verify>echo alpha</verify>\n",
+            encoding="utf-8",
+        )
+        stub_cli = self.root / "stub-gsd-tools.cjs"
+        stub_cli.write_text(
+            "const fs = require('fs');\n"
+            "const text = fs.readFileSync(process.argv[4], 'utf8');\n"
+            "const fm = text.split('---')[1] || '';\n"
+            "const out = {};\n"
+            "for (const line of fm.trim().split(/\\r?\\n/)) {\n"
+            "  const idx = line.indexOf(':');\n"
+            "  if (idx === -1) continue;\n"
+            "  const k = line.slice(0, idx).trim();\n"
+            "  const v = line.slice(idx + 1).trim();\n"
+            "  out[k] = (v.startsWith('[') || /^\\d+$/.test(v)) ? JSON.parse(v) : v;\n"
+            "}\n"
+            "process.stdout.write(JSON.stringify(out));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, "-IB", str(GSD_IMPORT), str(phase),
+             "--gsd-tools", str(stub_cli), "--run", self.run],
+            cwd=str(self.root), capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual([t["id"] for t in data["tasks"]], ["03-01-alpha"])
+
+    def test_review_mode_validation_and_warnings(self):
+        # Valid review_mode values pass validation.
+        self.write(
+            task("a", files_modified=["a.txt"], review_mode="readonly"),
+            task("b", files_modified=["b.txt"], review_mode="self"),
+            task("c", ["a", "b"], files_modified=["c.txt"], review_mode="peer", requires_review=True),
+        )
+        valid = self.query(live=False)
+        self.assertEqual(valid["waves"], [["a", "b"], ["c"]])
+        self.assertEqual(valid["warnings"], [])
+
+        # Invalid type or value raises ValueError (exit 2).
+        for bad_mode in ("invalid", "PEER", "", None, 123, True, ["self"]):
+            with self.subTest(bad_mode=bad_mode):
+                self.write(task("a", files_modified=["a.txt"], review_mode=bad_mode))
+                self.query(live=False, error="review_mode")
+
+        # review_mode readonly/self combined with requires_review=True raises ValueError (exit 2).
+        for mode in ("readonly", "self"):
+            with self.subTest(conflict_mode=mode):
+                self.write(task("a", files_modified=["a.txt"], review_mode=mode, requires_review=True))
+                self.query(live=False, error="requires_review")
+
+        # review_mode="peer" without requires_review: true emits non-blocking warning naming the task.
+        self.write(
+            task("a", files_modified=["a.txt"]),
+            task("b", files_modified=["b.txt"]),
+            task("join", ["a", "b"], files_modified=["join.txt"], review_mode="peer"),
+        )
+        peer_warn = self.query(live=False)
+        self.assertEqual(len(peer_warn["warnings"]), 1)
+        self.assertIn("join", peer_warn["warnings"][0])
+        self.assertIn("peer", peer_warn["warnings"][0])
+        self.assertIn("requires_review: true", peer_warn["warnings"][0])
+
+        # Fan-in join task in multi-wave plan without requires_review or join review_mode warns,
+        # and produces identical deterministic warnings for live and archived manifests.
+        self.write(
+            task("a", files_modified=["a.txt"]),
+            task("b", files_modified=["b.txt"]),
+            task("join_b", ["a", "b"], files_modified=["jb.txt"]),
+            task("join_a", ["a", "b"], files_modified=["ja.txt"]),
+        )
+        omitted = self.query(live=False)
+        self.assertEqual(len(omitted["warnings"]), 1)
+        for token in ("join_a", "join_b", "requires_review: true", "readonly", "self"):
+            self.assertIn(token, omitted["warnings"][0])
+        self.assertLess(omitted["warnings"][0].index("join_a"), omitted["warnings"][0].index("join_b"))
+
+        self.assign("a")
+        self.accept("a", sha("a"))
+        self.assign("b")
+        self.accept("b", sha("b"))
+        live_res = self.query()
+        self.assertTrue(
+            any("join_a" in w and "join_b" in w and "requires_review: true" in w for w in live_res["warnings"]),
+            live_res["warnings"],
+        )
+        archive = self.root / "archive-join-warnings"
+        subprocess.run([sys.executable, "-B", str(BOARD), "--manifest", str(self.manifest),
+                        "--archive", str(archive)], check=True, capture_output=True)
+        self.assertEqual(self.query(manifest=archive / "manifest.json"), live_res)
+
+        # Cleared when any task has requires_review=True or a join task sets review_mode="readonly" / "self".
+        for extra in (
+            {"requires_review": True},
+            {"review_mode": "readonly"},
+            {"review_mode": "self"},
+        ):
+            with self.subTest(cleared_by=extra):
+                self.write(
+                    task("a", files_modified=["a.txt"]),
+                    task("b", files_modified=["b.txt"]),
+                    task("join", ["a", "b"], files_modified=["join.txt"], **extra),
+                )
+                self.assertEqual(self.query(live=False)["warnings"], [])
+
+        self.write(
+            task("a", files_modified=["a.txt"], requires_review=True),
+            task("b", files_modified=["b.txt"]),
+            task("join", ["a", "b"], files_modified=["join.txt"]),
+        )
+        self.assertEqual(self.query(live=False)["warnings"], [])
+
+        # Linear 2-task chain without len(depends_on) >= 2 must NOT warn.
+        self.write(
+            task("first", files_modified=["first.txt"]),
+            task("second", ["first"], files_modified=["second.txt"]),
+        )
+        linear = self.query(live=False)
+        self.assertEqual(linear["waves"], [["first"], ["second"]])
+        self.assertEqual(linear["warnings"], [])
 
     @unittest.skipUnless(os.environ.get("TEAMWORK_GSD_TOOLS"), "set TEAMWORK_GSD_TOOLS to test a real GSD checkout")
     def test_official_gsd_import_then_waves_with_external_dependency_rejection(self):

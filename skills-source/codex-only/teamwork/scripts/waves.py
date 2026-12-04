@@ -47,6 +47,9 @@ def write_path(value):
     return path
 
 
+VALID_REVIEW_MODES = ("peer", "readonly", "self")
+
+
 def read_plan(path):
     raw = path.read_bytes()
     plan = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_fields)
@@ -57,7 +60,7 @@ def read_plan(path):
         raise ValueError("tasks must be a nonempty array")
     tasks = {}
     for task in plan["tasks"]:
-        if not isinstance(task, dict) or task.keys() - {"id", "verify", "depends_on", "files_modified", "requires_review"}:
+        if not isinstance(task, dict) or task.keys() - {"id", "verify", "depends_on", "files_modified", "requires_review", "review_mode"}:
             raise ValueError("unexpected task field or invalid task object")
         task_id = name(task.get("id"), "task id")
         if task_id in tasks:
@@ -65,6 +68,12 @@ def read_plan(path):
         name(task.get("verify"), f"{task_id}.verify")
         if not isinstance(task.get("requires_review", False), bool):
             raise ValueError(f"{task_id}.requires_review must be boolean")
+        if "review_mode" in task:
+            review_mode = task["review_mode"]
+            if not isinstance(review_mode, str) or review_mode not in VALID_REVIEW_MODES:
+                raise ValueError(f"{task_id}.review_mode must be one of 'peer', 'readonly', 'self'")
+            if review_mode in ("readonly", "self") and task.get("requires_review", False) is True:
+                raise ValueError(f"{task_id}.review_mode {review_mode!r} cannot be combined with requires_review: true")
         tasks[task_id] = {
             **task,
             "depends_on": sorted(text_list(task, "depends_on")),
@@ -245,6 +254,26 @@ def collect_warnings(tasks, waves, board=None, rows=None):
                 f"across {len(empty_pairs)} unordered pairs; declare files_modified or depends_on "
                 "to guard against concurrent writes"
             )
+
+    for key in sorted(tasks):
+        spec = tasks[key]
+        if spec.get("review_mode") == "peer" and spec.get("requires_review") is not True:
+            warnings.append(
+                f"task {key!r} sets review_mode 'peer' without requires_review: true"
+            )
+
+    join_tasks = [key for key in sorted(tasks) if len(tasks[key]["depends_on"]) >= 2]
+    if (
+        len(waves) >= 2
+        and join_tasks
+        and not any(spec.get("requires_review") is True for spec in tasks.values())
+        and not any("review_mode" in tasks[key] for key in join_tasks)
+    ):
+        join_list = ", ".join(repr(key) for key in join_tasks)
+        warnings.append(
+            f"multi-wave plan has fan-in join task(s) {join_list} without requires_review: true; "
+            "set requires_review: true (writable peer) or review_mode: \"readonly\" | \"self\""
+        )
 
     if board is None:
         return warnings

@@ -146,6 +146,9 @@ def task_from_plan(filename, metadata, body):
 def convert(phase_dir, cli, run, scratch):
     # Never import a module into the live installed skill's __pycache__.
     sys.dont_write_bytecode = True
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
     from waves import plan_waves, read_plan
 
     sources = sorted(

@@ -9,6 +9,7 @@ directories and derives the current task state from the event stream.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,8 +25,10 @@ import urllib.request
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from graphlib import CycleError, TopologicalSorter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from itertools import combinations
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
@@ -112,6 +115,50 @@ def _is_directory_no_symlink(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISDIR(mode) and not stat.S_ISLNK(mode)
+
+
+def _normalize_path(path: Path | str) -> Path:
+    raw = os.fspath(Path(path))
+    if not raw or not raw.strip():
+        raise BoardError("plan path must not be empty")
+    return Path(os.path.abspath(os.path.normpath(raw)))
+
+
+def _is_regular_file_no_symlink(path: Path) -> bool:
+    try:
+        chain = (path, *path.parents)
+        for component in chain:
+            info = component.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return False
+        mode = path.lstat().st_mode
+    except OSError:
+        return False
+    return stat.S_ISREG(mode) and not stat.S_ISLNK(mode)
+
+
+def _prepare_plan_path(path: Path | str, *, require_exists: bool) -> Path:
+    normalized = _normalize_path(path)
+    if require_exists:
+        if not _is_regular_file_no_symlink(normalized):
+            raise BoardError(f"plan is not a real regular file: {normalized}")
+        return normalized
+    for component in (normalized, *normalized.parents):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise BoardError(f"cannot inspect plan path {normalized}: {exc}") from exc
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise BoardError(f"plan path must not traverse symlinks: {normalized}")
+    try:
+        mode = normalized.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            raise BoardError(f"plan is not a regular file: {normalized}")
+    except FileNotFoundError:
+        pass
+    return normalized
 
 
 def load_manifest(path: Path | str) -> Manifest:
@@ -612,6 +659,299 @@ def derive_state(manifest: Manifest) -> dict[str, Any]:
     }
 
 
+def _unique_json_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _plan_text_list(task: dict[str, Any], field: str) -> list[str]:
+    values = task.get(field, [])
+    if not isinstance(values, list):
+        raise ValueError(f"{field} must be an array")
+    items = [_plain_string(value, field) for value in values]
+    if len(items) != len(set(items)):
+        raise ValueError(f"{field} contains a duplicate")
+    return items
+
+
+def _plan_write_path(value: str) -> PureWindowsPath:
+    path = PureWindowsPath(value)
+    if path.anchor or not path.parts or ".." in path.parts or any(c in value for c in '*?[]:"<>|'):
+        raise ValueError(f"files_modified needs a repository-relative literal path, got {value!r}")
+    return path
+
+
+def _plan_warnings(
+    plan_tasks: dict[str, dict[str, Any]],
+    waves: list[list[str]],
+    ancestors: dict[str, set[str]],
+    state: dict[str, Any],
+) -> list[str]:
+    warnings: list[str] = []
+    unordered_pairs = [
+        (a, b)
+        for a, b in combinations(sorted(plan_tasks), 2)
+        if a not in ancestors[b] and b not in ancestors[a]
+    ]
+    empty_pairs = [
+        (a, b)
+        for a, b in unordered_pairs
+        if not plan_tasks[a]["file_paths"] and not plan_tasks[b]["file_paths"]
+    ]
+    if empty_pairs:
+        involved = sorted({key for pair in empty_pairs for key in pair})
+        if len(empty_pairs) == 1:
+            a, b = empty_pairs[0]
+            warnings.append(
+                f"unordered tasks {a!r} and {b!r} both have empty files_modified; "
+                "declare files_modified or depends_on to guard against concurrent writes"
+            )
+        else:
+            warnings.append(
+                f"unordered tasks {', '.join(repr(t) for t in involved)} have empty files_modified "
+                f"across {len(empty_pairs)} unordered pairs; declare files_modified or depends_on "
+                "to guard against concurrent writes"
+            )
+
+    for key in sorted(plan_tasks):
+        if plan_tasks[key]["review_mode"] == "peer" and not plan_tasks[key]["requires_review"]:
+            warnings.append(
+                f"task {key!r} sets review_mode: 'peer' without requires_review: true"
+            )
+
+    if len(waves) >= 2:
+        join_tasks = [key for key in sorted(plan_tasks) if len(plan_tasks[key]["depends_on"]) >= 2]
+        if (
+            join_tasks
+            and not any(spec["requires_review"] for spec in plan_tasks.values())
+            and not any(plan_tasks[key]["review_mode"] is not None for key in join_tasks)
+        ):
+            warnings.append(
+                f"multi-wave plan has fan-in join task(s) {join_tasks} with no review configured; "
+                "set requires_review: true or review_mode ('readonly' | 'self')"
+            )
+
+    events = state["events"]
+    id_counts = Counter(event["id"] for event in events)
+    existing = {task["id"]: task for task in state["tasks"]}
+    assign_idx: dict[str, int] = {}
+    event_pos: dict[str, int] = {}
+    board_deps: defaultdict[str, set[str]] = defaultdict(set)
+    for idx, event in enumerate(events):
+        if id_counts[event["id"]] != 1:
+            continue
+        event_pos[event["id"]] = idx
+        key = event["task"]
+        if event["type"] == "assign" and key not in assign_idx:
+            assign_idx[key] = idx
+        elif event["type"] == "depends":
+            board_deps[key].update(_dependencies(event.get("dependsOn")))
+
+    for a, b in unordered_pairs:
+        board_a = existing.get(a, {})
+        board_b = existing.get(b, {})
+        owner_a = board_a.get("owner")
+        owner_b = board_b.get("owner")
+        if not owner_a or owner_a != owner_b:
+            continue
+        if a in assign_idx and b in assign_idx:
+            rel_a = event_pos.get(board_a["releaseId"]) if board_a.get("releaseId") else None
+            rel_b = event_pos.get(board_b["releaseId"]) if board_b.get("releaseId") else None
+            if (rel_b is None or assign_idx[a] < rel_b) and (rel_a is None or assign_idx[b] < rel_a):
+                warnings.append(
+                    f"unordered tasks {a!r} and {b!r} share owner {owner_a!r} concurrently; "
+                    "use distinct actors for parallel wave tasks or serialize after release"
+                )
+
+    missing_depends = []
+    for key in sorted(plan_tasks):
+        missing = sorted(set(plan_tasks[key]["depends_on"]) - board_deps[key])
+        if missing:
+            missing_depends.append(f"{key}: {missing}")
+    if missing_depends:
+        warnings.append(
+            f"plan depends_on edges missing from board depends events ({'; '.join(missing_depends)})"
+        )
+
+    for key in sorted(plan_tasks):
+        current = existing.get(key)
+        if current and current.get("reviewer") and not plan_tasks[key]["requires_review"]:
+            warnings.append(
+                f"task {key!r} assigns board reviewer {current['reviewer']!r} while plan omits requires_review: true"
+            )
+
+    extra_tasks = sorted(set(existing) - set(plan_tasks))
+    if extra_tasks:
+        warnings.append(f"board contains task(s) absent from plan: {extra_tasks}")
+
+    return warnings
+
+
+def _derive_plan_snapshot(
+    plan_path: Path | str, manifest: Manifest, state: dict[str, Any]
+) -> dict[str, Any]:
+    normalized = _normalize_path(plan_path)
+    try:
+        if not _is_regular_file_no_symlink(normalized):
+            raise ValueError(f"plan is not a real regular file: {normalized}")
+        raw = _read_regular_file(normalized)
+        plan_sha256 = hashlib.sha256(raw).hexdigest()
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_json_fields)
+        if not isinstance(data, dict) or data.keys() - {"run", "tasks", "plan_review"}:
+            raise ValueError("plan must be a JSON object with run, tasks and optional plan_review")
+        plan_run = _plain_string(data.get("run"), "run")
+        if plan_run != manifest.run:
+            raise ValueError(f"plan run {plan_run!r} does not match board run {manifest.run!r}")
+        raw_tasks = data.get("tasks")
+        if not isinstance(raw_tasks, list) or not raw_tasks:
+            raise ValueError("tasks must be a nonempty array")
+
+        plan_tasks: dict[str, dict[str, Any]] = {}
+        allowed_task_keys = {"id", "verify", "depends_on", "files_modified", "requires_review", "review_mode"}
+        for item in raw_tasks:
+            if not isinstance(item, dict) or item.keys() - allowed_task_keys:
+                raise ValueError("unexpected task field or invalid task object")
+            task_id = _plain_string(item.get("id"), "task id")
+            if task_id in plan_tasks:
+                raise ValueError(f"duplicate task {task_id!r}")
+            verify = _plain_string(item.get("verify"), f"{task_id}.verify")
+            requires_review = item.get("requires_review", False)
+            if not isinstance(requires_review, bool):
+                raise ValueError(f"{task_id}.requires_review must be boolean")
+            review_mode = item.get("review_mode")
+            if "review_mode" in item:
+                if not isinstance(review_mode, str) or review_mode not in {"peer", "readonly", "self"}:
+                    raise ValueError(f"{task_id}.review_mode must be 'peer', 'readonly', or 'self'")
+                if review_mode in {"readonly", "self"} and requires_review:
+                    raise ValueError(
+                        f"{task_id}.review_mode {review_mode!r} cannot be combined with requires_review: true"
+                    )
+            else:
+                review_mode = None
+            depends_on = sorted(_plan_text_list(item, "depends_on"))
+            if task_id in depends_on:
+                raise ValueError(f"{task_id} cannot depend on itself")
+            files_modified = _plan_text_list(item, "files_modified")
+            file_paths = [_plan_write_path(value) for value in files_modified]
+            plan_tasks[task_id] = {
+                "verify": verify,
+                "depends_on": depends_on,
+                "files_modified": files_modified,
+                "file_paths": file_paths,
+                "requires_review": requires_review,
+                "review_mode": review_mode,
+            }
+
+        gate = _plain_string(data["plan_review"], "plan_review") if "plan_review" in data else None
+        if gate is not None and (
+            gate not in plan_tasks
+            or not plan_tasks[gate]["requires_review"]
+            or plan_tasks[gate]["depends_on"]
+        ):
+            raise ValueError("plan_review must name an independent root task with requires_review set")
+
+        graph = {key: spec["depends_on"] for key, spec in plan_tasks.items()}
+        for key, deps in graph.items():
+            unknown = set(deps) - plan_tasks.keys()
+            if unknown:
+                raise ValueError(f"{key} depends on unknown tasks {sorted(unknown)}")
+        sorter = TopologicalSorter(graph)
+        try:
+            sorter.prepare()
+        except CycleError as exc:
+            raise ValueError("dependency cycle: " + " -> ".join(exc.args[1])) from exc
+
+        ancestors: dict[str, set[str]] = {}
+        waves: list[list[str]] = []
+        while sorter.is_active():
+            wave = sorted(sorter.get_ready())
+            for key in wave:
+                ancestors[key] = set(graph[key]).union(*(ancestors[dep] for dep in graph[key]))
+                if gate and key != gate and gate not in ancestors[key]:
+                    raise ValueError(f"{key} must depend on plan_review task {gate}")
+            waves.append(wave)
+            sorter.done(*wave)
+
+        for a, b in combinations(plan_tasks, 2):
+            if a in ancestors[b] or b in ancestors[a]:
+                continue
+            for left in plan_tasks[a]["file_paths"]:
+                for right in plan_tasks[b]["file_paths"]:
+                    if left == right or left in right.parents or right in left.parents:
+                        raise ValueError(f"unordered writers {a} and {b} overlap at {left} / {right}")
+
+        board_tasks_by_id = {task["id"]: task for task in state["tasks"]}
+        released_ids = {task["id"] for task in state["tasks"] if task["status"] == "released"}
+        plan_task_rows: list[dict[str, Any]] = []
+        for wave_num, wave in enumerate(waves, start=1):
+            for task_id in wave:
+                spec = plan_tasks[task_id]
+                waiting_for = [dep for dep in spec["depends_on"] if dep not in released_ids]
+                board_task = board_tasks_by_id.get(task_id)
+                if board_task is not None:
+                    task_status = board_task["status"]
+                else:
+                    task_status = "blocked" if waiting_for else "ready"
+                plan_task_rows.append(
+                    {
+                        "id": task_id,
+                        "wave": wave_num,
+                        "dependsOn": spec["depends_on"],
+                        "filesModified": spec["files_modified"],
+                        "verify": spec["verify"],
+                        "requiresReview": spec["requires_review"],
+                        "reviewMode": spec["review_mode"],
+                        "status": task_status,
+                        "waitingFor": waiting_for,
+                    }
+                )
+
+        released_count = sum(1 for row in plan_task_rows if row["status"] == "released")
+        warnings = _plan_warnings(plan_tasks, waves, ancestors, state)
+        return {
+            "path": os.fspath(normalized),
+            "run": plan_run,
+            "planSha256": plan_sha256,
+            "waves": waves,
+            "tasks": plan_task_rows,
+            "progress": {"released": released_count, "total": len(plan_task_rows)},
+            "warnings": warnings,
+        }
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, BoardError) as exc:
+        return {"path": os.fspath(normalized), "error": str(exc)}
+
+
+def derive_board_state(manifest: Manifest, plan_path: Path | str | None = None) -> dict[str, Any]:
+    """Derive Board HTTP API state with unassigned dependency tasks and optional plan overlay."""
+
+    state = derive_state(manifest)
+    assigned_ids = {task["id"] for task in state["tasks"]}
+    id_counts = Counter(event["id"] for event in state["events"])
+    unassigned_deps: defaultdict[str, set[str]] = defaultdict(set)
+    for event in state["events"]:
+        if id_counts[event["id"]] != 1 or event["type"] != "depends":
+            continue
+        task_id = event["task"]
+        if task_id in assigned_ids:
+            continue
+        unassigned_deps[task_id].update(_dependencies(event.get("dependsOn")))
+
+    board_state: dict[str, Any] = {
+        **state,
+        "unassignedTasks": [
+            {"id": task_id, "dependsOn": sorted(unassigned_deps[task_id])}
+            for task_id in sorted(unassigned_deps)
+        ],
+    }
+    if plan_path is not None:
+        board_state["plan"] = _derive_plan_snapshot(plan_path, manifest, board_state)
+    return board_state
+
+
 def _write_atomic(path: Path, data: bytes) -> None:
     fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary = Path(temporary_name)
@@ -780,16 +1120,24 @@ def probe_server(manifest: Manifest, info_path: Path | None = None, timeout: flo
     return payload
 
 
-def _write_server_info(manifest: Manifest, url: str, started_at: str, info_path: Path) -> bool:
+def _write_server_info(
+    manifest: Manifest,
+    url: str,
+    started_at: str,
+    info_path: Path,
+    plan_path: Path | None = None,
+) -> bool:
     if not _is_safe_server_info_location(manifest, info_path):
         return False
-    payload = {
+    payload: dict[str, Any] = {
         "run": manifest.run,
         "manifest": os.fspath(manifest.path),
         "url": url,
         "pid": os.getpid(),
         "startedAt": started_at,
     }
+    if plan_path is not None:
+        payload["plan"] = os.fspath(plan_path)
     data = (json.dumps(payload, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     try:
         _write_atomic(info_path, data)
@@ -811,8 +1159,18 @@ class BoardHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], manifest: Manifest) -> None:
+    def __init__(
+        self,
+        address: tuple[str, int],
+        manifest: Manifest,
+        plan_path: Path | str | None = None,
+    ) -> None:
         self.manifest = manifest
+        self.plan_path: Path | None = (
+            _prepare_plan_path(plan_path, require_exists=False)
+            if plan_path is not None
+            else None
+        )
         self._metrics_lock = threading.Lock()
         self.started_at = datetime.now(timezone.utc).isoformat()
         self.ui_gets = 0
@@ -840,7 +1198,7 @@ class BoardHTTPServer(ThreadingHTTPServer):
         event_count = len(collect_events(manifest))
         host, port = self.server_address[:2]
         with self._metrics_lock:
-            return {
+            snapshot: dict[str, Any] = {
                 "ok": True,
                 "run": manifest.run,
                 "manifest": os.fspath(manifest.path),
@@ -854,6 +1212,9 @@ class BoardHTTPServer(ThreadingHTTPServer):
                 "lastEventCount": self.last_event_count,
                 "eventCount": event_count,
             }
+            if self.plan_path is not None:
+                snapshot["plan"] = os.fspath(self.plan_path)
+            return snapshot
 
 
 class BoardRequestHandler(BaseHTTPRequestHandler):
@@ -948,7 +1309,7 @@ class BoardRequestHandler(BaseHTTPRequestHandler):
             try:
                 # The lead publishes a replacement manifest when actors join or
                 # their finalized outboxes move to the verified archive.
-                state = derive_state(load_manifest(self.board.manifest.path))
+                state = derive_board_state(load_manifest(self.board.manifest.path), self.board.plan_path)
                 body = (
                     json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                     + "\n"
@@ -984,11 +1345,16 @@ class BoardRequestHandler(BaseHTTPRequestHandler):
         self._reject(405, "method not allowed")
 
 
-def serve(manifest: Manifest, port: int = 0) -> BoardHTTPServer:
+def serve(manifest: Manifest, port: int = 0, plan_path: Path | str | None = None) -> BoardHTTPServer:
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise BoardError("port must be between 0 and 65535")
+    normalized_plan = (
+        _prepare_plan_path(plan_path, require_exists=False)
+        if plan_path is not None
+        else None
+    )
     try:
-        return BoardHTTPServer(("127.0.0.1", port), manifest)
+        return BoardHTTPServer(("127.0.0.1", port), manifest, plan_path=normalized_plan)
     except OSError as exc:
         raise BoardError(f"cannot bind 127.0.0.1:{port}: {exc}") from exc
 
@@ -996,6 +1362,7 @@ def serve(manifest: Manifest, port: int = 0) -> BoardHTTPServer:
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Local read-only subagent coordination board")
     parser.add_argument("--manifest", required=True, type=Path, help="path to manifest.json")
+    parser.add_argument("--plan", type=Path, help="optional path to plan.json for wave/progress overlay")
     parser.add_argument("--port", type=int, default=0, help="local port (default: 0)")
     parser.add_argument(
         "--reuse",
@@ -1022,12 +1389,13 @@ def main(argv: list[str] | None = None) -> int:
             archive_manifest(args.manifest, args.archive)
             return 0
         manifest = load_manifest(args.manifest)
+        plan_path = _prepare_plan_path(args.plan, require_exists=True) if args.plan is not None else None
         if args.reuse:
             existing = probe_server(manifest)
             if existing is not None:
                 print(existing["url"], flush=True)
                 return 0
-        server = serve(manifest, args.port)
+        server = serve(manifest, args.port, plan_path=plan_path)
     except BoardError as exc:
         print(f"coordination: {exc}", file=sys.stderr, flush=True)
         return 2
@@ -1035,7 +1403,11 @@ def main(argv: list[str] | None = None) -> int:
     host, actual_port = server.server_address[:2]
     url = f"http://{host}:{actual_port}/"
     info_path = server_info_path(manifest.path)
-    wrote_info = False if args.no_server_info else _write_server_info(manifest, url, server.started_at, info_path)
+    wrote_info = (
+        False
+        if args.no_server_info
+        else _write_server_info(manifest, url, server.started_at, info_path, plan_path=plan_path)
+    )
     print(url, flush=True)
     try:
         server.serve_forever(poll_interval=0.2)

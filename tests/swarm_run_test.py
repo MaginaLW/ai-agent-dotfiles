@@ -384,5 +384,463 @@ class WorkflowCLI(unittest.TestCase):
             thread.join(timeout=3)
 
 
+class WorkflowExtensionsCLI(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.board = self.root / "board"
+        self.manifest = self.board / "manifest.json"
+        self.cli(self.root, "init", str(self.board), "--name", "ext",
+                 "--member", "A", "--member", "B", "--member", "t1")
+
+    def cli(self, cwd, *args, ok=True, raw=False, extra_flags=("-B",)):
+        p = subprocess.run([sys.executable, *extra_flags, str(SCRIPT), *args], cwd=cwd,
+                           capture_output=True, text=True, timeout=10)
+        if ok:
+            self.assertEqual(0, p.returncode, p.stderr)
+            return p.stdout if raw else json.loads(p.stdout)
+        self.assertNotEqual(0, p.returncode, p.stdout)
+        return p.stderr
+
+    def test_isolated_mode_imports_work_for_run_mailbox_and_upstream(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        for target_script, args in (
+            (SCRIPT, ["status", "--manifest", str(self.manifest)]),
+            (MAILBOX, ["--manifest", str(self.manifest), "inbox"]),
+            (SCRIPT.with_name("upstream.py"), ["amc-export", "--manifest", str(self.manifest)]),
+        ):
+            cwd = self.board / "members" / "A" if target_script == MAILBOX else self.root
+            proc = subprocess.run(
+                [sys.executable, "-IB", str(target_script), *args],
+                cwd=cwd, env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_wrong_cwd_outbox_hint_and_manifest_placement(self):
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "tasks": [{"id": "t1", "files_modified": ["a.txt"], "verify": "check a"}],
+        }), encoding="utf-8")
+        lead_outbox = str(self.board / "members" / "Lead")
+        a_outbox = str(self.board / "members" / "A")
+        b_outbox = str(self.board / "members" / "B")
+
+        err_sync = self.cli(self.root, "publish", "--manifest", str(self.manifest),
+                            "sync-depends", "--plan", str(plan_path), ok=False)
+        self.assertIn("Lead", err_sync)
+        self.assertIn(lead_outbox, err_sync)
+
+        err_wave = self.cli(self.root, "publish", "assign-wave",
+                            "--manifest", str(self.manifest), "--plan", str(plan_path), ok=False)
+        self.assertIn("Lead", err_wave)
+        self.assertIn(lead_outbox, err_wave)
+
+        err_wave_actor = self.cli(self.board / "members" / "A", "publish", "assign-wave",
+                                  "--manifest", str(self.manifest), "--plan", str(plan_path), ok=False)
+        self.assertIn("Lead", err_wave_actor)
+        self.assertIn(lead_outbox, err_wave_actor)
+
+        # Assign t1 with owner A and reviewer B (testing --manifest after assign).
+        self.cli(self.board / "members" / "Lead", "publish", "assign",
+                 "--manifest", str(self.manifest), "--task", "t1", "--id", "t1-assign",
+                 "--to", "A", "--reviewer", "B")
+
+        artifact = self.root / "art.txt"
+        artifact.write_text("ok", encoding="utf-8")
+        err_submit = self.cli(self.root, "publish", "submit", "--manifest", str(self.manifest),
+                              "--task", "t1", "--id", "t1-v1", "--artifact", str(artifact), "--text", "sub", ok=False)
+        self.assertIn("'A'", err_submit)
+        self.assertIn(a_outbox, err_submit)
+
+        sub = self.cli(self.board / "members" / "A", "publish", "submit", "--manifest", str(self.manifest),
+                       "--task", "t1", "--id", "t1-v1", "--artifact", str(artifact), "--text", "sub")
+        err_approve = self.cli(self.root, "publish", "approve",
+                               "--manifest", str(self.manifest), "--task", "t1", "--id", "t1-r1",
+                               "--submission", sub["id"], "--artifact", str(artifact), "--text", "ok", ok=False)
+        self.assertIn("'B'", err_approve)
+        self.assertIn(b_outbox, err_approve)
+
+        err_changes = self.cli(self.root, "publish", "changes", "--manifest", str(self.manifest),
+                               "--task", "t1", "--id", "t1-r1", "--submission", sub["id"],
+                               "--artifact", str(artifact), "--text", "fix", ok=False)
+        self.assertIn("'B'", err_changes)
+        self.assertIn(b_outbox, err_changes)
+
+        self.cli(self.board / "members" / "B", "publish", "approve", "--manifest", str(self.manifest),
+                 "--task", "t1", "--id", "t1-r1", "--submission", sub["id"],
+                 "--artifact", str(artifact), "--text", "ok")
+        err_rel = self.cli(self.root, "publish", "release", "--manifest", str(self.manifest),
+                           "--task", "t1", "--id", "t1-rel", "--artifact", str(artifact), "--text", "rel", ok=False)
+        self.assertIn("Lead", err_rel)
+        self.assertIn(lead_outbox, err_rel)
+
+        # --manifest after depends and release also works.
+        self.cli(self.board / "members" / "Lead", "publish", "depends", "--manifest", str(self.manifest),
+                 "--task", "t2", "--id", "t2-dep", "--on", "t1")
+        rel = self.cli(self.board / "members" / "Lead", "publish", "release", "--manifest", str(self.manifest),
+                       "--task", "t1", "--id", "t1-rel", "--artifact", str(artifact), "--text", "rel")
+        self.assertEqual(rel["type"], "release")
+
+    def test_pack_receipt_scope_check_and_security_rejections(self):
+        (self.repo / "src" / "Api").mkdir(parents=True)
+        f_api = self.repo / "src" / "Api" / "handler.py"
+        f_api.write_text("def handle(): return 1\n", encoding="utf-8")
+        f_extra = self.repo / "extra.py"
+        f_extra.write_text("x = 2\n", encoding="utf-8")
+
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "review_mode": "writable",
+            "tasks": [{
+                "id": "t1",
+                "files_modified": ["SRC/api", "missing.py"],
+                "verify": "python -m unittest",
+                "review_mode": "writable",
+            }],
+        }), encoding="utf-8")
+        plan_sha = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+
+        receipt_path = self.root / "receipts" / "t1.json"
+        res = self.cli(
+            self.root, "pack", "--task", "t1", "--root", str(self.repo), "--out", str(receipt_path),
+            "--file", "extra.py", "--file", r"src\Api\handler.py",
+            "--plan", str(plan_path), "--check", "unittest -> pass", "--note", "packed ok",
+        )
+        self.assertEqual(res["fileCount"], 2)
+        self.assertEqual(res["outOfScope"], ["extra.py"])
+        self.assertEqual(res["missingDeclared"], ["missing.py"])
+        self.assertTrue(res["warnings"])
+
+        receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual(receipt_data["schema"], "swarm-delivery-manifest/v1")
+        self.assertEqual(receipt_data["task"], "t1")
+        self.assertEqual([f["path"] for f in receipt_data["files"]], ["extra.py", "src/Api/handler.py"])
+        self.assertEqual(receipt_data["checks"], ["unittest -> pass"])
+        self.assertEqual(receipt_data["note"], "packed ok")
+        self.assertEqual(receipt_data["scopeCheck"], {
+            "planSha256": plan_sha,
+            "declared": ["SRC/api", "missing.py"],
+            "outOfScope": ["extra.py"],
+            "missingDeclared": ["missing.py"],
+        })
+
+        # Reject '..' escape, absolute escape, and AppContainer Temp output.
+        outside = self.root / "outside.txt"
+        outside.write_text("secret", encoding="utf-8")
+        self.cli(self.root, "pack", "--task", "t1", "--root", str(self.repo),
+                 "--out", str(self.root / "r1.json"), "--file", "../outside.txt", ok=False)
+        self.cli(self.root, "pack", "--task", "t1", "--root", str(self.repo),
+                 "--out", str(self.root / "r2.json"), "--file", str(outside), ok=False)
+        ac_out = self.root / "Packages" / "sandbox.1" / "AC" / "Temp" / "r.json"
+        self.cli(self.root, "pack", "--task", "t1", "--root", str(self.repo),
+                 "--out", str(ac_out), "--file", "extra.py", ok=False)
+        self.assertFalse(ac_out.parent.exists())
+
+        if os.name == "nt":
+            junc_target = self.root / "junc-dir"
+            junc_target.mkdir()
+            (junc_target / "linked.py").write_text("linked", encoding="utf-8")
+            junc = self.repo / "junc-sub"
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(junc), str(junc_target)],
+                           check=True, capture_output=True)
+            self.cli(self.root, "pack", "--task", "t1", "--root", str(self.repo),
+                     "--out", str(self.root / "r3.json"), "--file", "junc-sub/linked.py", ok=False)
+
+    def test_submit_files_and_release_verify_root(self):
+        f1 = self.repo / "mod.py"
+        f1.write_text("v1\n", encoding="utf-8")
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "tasks": [{"id": "t1", "files_modified": ["mod.py"], "verify": "check mod"}],
+        }), encoding="utf-8")
+
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "t1", "--id", "t1-assign", "--to", "A")
+        receipt_out = self.root / "t1-receipt.json"
+        sub = self.cli(
+            self.board / "members" / "A", "publish", "submit", "--manifest", str(self.manifest),
+            "--task", "t1", "--id", "t1-v1", "--files", "mod.py", "--root", str(self.repo),
+            "--receipt-out", str(receipt_out), "--plan", str(plan_path),
+            "--check", "pytest -> ok", "--text", "submitted mod.py",
+        )
+        self.assertEqual(sub["version"], sub["receipt"]["sha256"])
+        self.assertEqual(sub["scopeWarnings"], [])
+
+        # Clean verify-root succeeds.
+        rel_clean = self.cli(
+            self.board / "members" / "Lead", "publish", "--manifest", str(self.manifest),
+            "release", "--task", "t1", "--id", "t1-rel1", "--artifact", str(receipt_out),
+            "--text", "accepted", "--verify-root", str(self.repo), "--strict-verify",
+        )
+        self.assertEqual(rel_clean["verification"], {"ok": True, "checked": 1, "drifted": [], "missing": []})
+
+        # Now modify file on disk after submit; strict-verify blocks new release, non-strict warns.
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "t2", "--id", "t2-assign", "--to", "A")
+        f2 = self.repo / "mod2.py"
+        f2.write_text("clean\n", encoding="utf-8")
+        r2 = self.root / "t2-receipt.json"
+        self.cli(
+            self.board / "members" / "A", "publish", "submit", "--manifest", str(self.manifest),
+            "--task", "t2", "--id", "t2-v1", "--files", "mod2.py", "--root", str(self.repo),
+            "--receipt-out", str(r2), "--text", "submitted mod2.py",
+        )
+        f2.write_text("drifted\n", encoding="utf-8")
+
+        strict_err = self.cli(
+            self.board / "members" / "Lead", "publish", "release", "--manifest", str(self.manifest),
+            "--task", "t2", "--id", "t2-rel-strict", "--artifact", str(r2),
+            "--text", "check", "--verify-root", str(self.repo), "--strict-verify", ok=False,
+        )
+        self.assertIn("drifted", strict_err)
+
+        rel_warn = self.cli(
+            self.board / "members" / "Lead", "publish", "release", "--manifest", str(self.manifest),
+            "--task", "t2", "--id", "t2-rel-warn", "--artifact", str(r2),
+            "--text", "warned", "--verify-root", str(self.repo),
+        )
+        self.assertEqual(rel_warn["verification"], {"ok": False, "checked": 1, "drifted": ["mod2.py"], "missing": []})
+        self.assertTrue(rel_warn["warnings"])
+
+    def test_assign_wave_dispatch_and_idempotency(self):
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "tasks": [
+                {"id": "t1", "files_modified": ["a.py"], "verify": "v1"},
+                {"id": "rev", "files_modified": ["r.py"], "verify": "vr", "requires_review": True},
+                {"id": "t2", "depends_on": ["t1"], "files_modified": ["b.py"], "verify": "v2"},
+            ],
+        }), encoding="utf-8")
+
+        # Missing reviewer for requires_review task fails cleanly without partial writes.
+        err = self.cli(
+            self.board / "members" / "Lead", "publish", "assign-wave", "--manifest", str(self.manifest),
+            "--plan", str(plan_path), "--wave", "1", "--actor", "rev=A", ok=False,
+        )
+        self.assertIn("requires_review", err)
+        self.assertEqual(self.cli(self.root, "status", "--manifest", str(self.manifest))["tasks"], [])
+
+        # Reject Lead as actor or reviewer.
+        self.cli(
+            self.board / "members" / "Lead", "publish", "assign-wave", "--manifest", str(self.manifest),
+            "--plan", str(plan_path), "--wave", "1", "--actor", "rev=Lead", "--reviewer", "rev=B", ok=False,
+        )
+
+        first = self.cli(
+            self.board / "members" / "Lead", "publish", "assign-wave", "--manifest", str(self.manifest),
+            "--plan", str(plan_path), "--wave", "1", "--actor", "rev=A", "--reviewer", "rev=B",
+        )
+        self.assertEqual(first["run"], "ext")
+        self.assertEqual([e["task"] for e in first["assigned"]], ["rev", "t1"])
+        self.assertEqual(first["assigned"][0]["id"], "Lead/assign/rev-assign")
+        self.assertEqual(first["assigned"][1]["to"], "t1")
+        self.assertEqual(first["skipped"], [])
+        self.assertEqual(len(first["syncedDepends"]["published"]), 1)
+
+        # Retry is idempotent.
+        retry = self.cli(
+            self.board / "members" / "Lead", "publish", "assign-wave", "--manifest", str(self.manifest),
+            "--plan", str(plan_path), "--wave", "1", "--actor", "rev=A", "--reviewer", "rev=B",
+        )
+        self.assertEqual(retry["assigned"], [])
+        self.assertEqual(retry["skipped"], ["rev", "t1"])
+
+    def test_audit_git_repo_classifications_renames_and_receipt_drift(self):
+        subprocess.run(["git", "init"], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "Rel.py").write_text("rel\n", encoding="utf-8")
+        (self.repo / "old.py").write_text("old\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "init"],
+            cwd=self.repo, check=True, capture_output=True,
+        )
+
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "tasks": [
+                {"id": "rel_task", "files_modified": ["SRC"], "verify": "v_rel"},
+                {"id": "act_task", "files_modified": ["new.py", "old.py"], "verify": "v_act"},
+                {"id": "blk_task", "depends_on": ["act_task"], "files_modified": ["blocked.py"], "verify": "v_blk"},
+            ],
+        }), encoding="utf-8")
+
+        # Release rel_task, assign act_task, leave blk_task blocked.
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "rel_task", "--id", "rel-a", "--to", "A")
+        rel_receipt = self.root / "rel-receipt.json"
+        self.cli(
+            self.board / "members" / "A", "publish", "submit", "--manifest", str(self.manifest),
+            "--task", "rel_task", "--id", "rel-s", "--files", "src/Rel.py", "--root", str(self.repo),
+            "--receipt-out", str(rel_receipt), "--text", "ok",
+        )
+        self.cli(self.board / "members" / "Lead", "publish", "release", "--manifest", str(self.manifest),
+                 "--task", "rel_task", "--id", "rel-r", "--artifact", str(rel_receipt), "--text", "ok")
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "act_task", "--id", "act-a", "--to", "B")
+
+        # Dirty workspace: modify released file (with drift), rename old.py -> new.py, add blocked.py & undeclared.txt.
+        (self.repo / "src" / "Rel.py").write_text("rel-drifted\n", encoding="utf-8")
+        (self.repo / "old.py").rename(self.repo / "new.py")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "blocked.py").write_text("early\n", encoding="utf-8")
+        (self.repo / "undeclared.txt").write_text("extra\n", encoding="utf-8")
+
+        audited = self.cli(
+            self.root, "audit", "--plan", str(plan_path), "--manifest", str(self.manifest),
+            "--root", str(self.repo), "--receipt", f"rel_task={rel_receipt}",
+        )
+        self.assertEqual(sorted(audited["activeTasks"]["act_task"]["files"]), ["new.py", "old.py"])
+        self.assertEqual(audited["releasedTasks"]["rel_task"]["files"], ["src/Rel.py"])
+        self.assertEqual(audited["blockedOrUnstarted"]["blk_task"]["files"], ["blocked.py"])
+        self.assertEqual(audited["undeclared"], ["undeclared.txt"])
+        self.assertFalse(audited["receipts"]["rel_task"]["ok"])
+        self.assertEqual(audited["receipts"]["rel_task"]["drifted"], ["src/Rel.py"])
+        self.assertGreaterEqual(len(audited["warnings"]), 3)
+
+    def test_brief_generator_and_compact_status(self):
+        (self.repo / "up.py").write_text("up\n", encoding="utf-8")
+        (self.repo / "down.py").write_text("down\n", encoding="utf-8")
+        contracts = self.repo / "CONTRACTS.md"
+        contracts.write_text("# contracts\n", encoding="utf-8")
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "tasks": [
+                {"id": "up", "files_modified": ["up.py"], "verify": "check up"},
+                {"id": "down", "depends_on": ["up"], "files_modified": ["down.py"], "verify": "check down", "requires_review": True},
+            ],
+        }), encoding="utf-8")
+
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "up", "--id", "up-a", "--to", "A")
+        up_receipt = self.root / "up-receipt.json"
+        up_sub = self.cli(
+            self.board / "members" / "A", "publish", "submit", "--manifest", str(self.manifest),
+            "--task", "up", "--id", "up-s", "--files", "up.py", "--root", str(self.repo),
+            "--receipt-out", str(up_receipt), "--text", "x" * 110,
+        )
+        self.cli(self.board / "members" / "Lead", "publish", "release", "--manifest", str(self.manifest),
+                 "--task", "up", "--id", "up-r", "--artifact", str(up_receipt), "--text", "ok")
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "down", "--id", "down-a", "--to", "A", "--reviewer", "B")
+
+        # --ready implementer brief includes down with up's released SHA-256 input pin.
+        brief_text = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--ready", "--root", str(self.repo), "--contracts", str(contracts), "--format", "text", raw=True,
+        )
+        self.assertIn("Task: down | Actor: A | Role: implementer", brief_text)
+        self.assertIn(str(self.board / "members" / "A"), brief_text)
+        self.assertIn(f'--input "up={up_sub["version"]}"', brief_text)
+        self.assertIn("submit --task \"down\"", brief_text)
+        self.assertIn(str(contracts), brief_text)
+        self.assertIn("AGENTS.md is already in context", brief_text)
+
+        brief_json = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--task", "down", "--root", str(self.repo), "--format", "json",
+        )
+        self.assertEqual(brief_json["briefs"][0]["inputs"], {"up": up_sub["version"]})
+
+        # Reviewer brief after down submits.
+        down_receipt = self.root / "down-receipt.json"
+        down_sub = self.cli(
+            self.board / "members" / "A", "publish", "submit", "--manifest", str(self.manifest),
+            "--task", "down", "--id", "down-s", "--files", "down.py", "--root", str(self.repo),
+            "--receipt-out", str(down_receipt), "--input", f"up={up_sub['version']}", "--text", "done",
+        )
+        rev_text = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--ready", "--role", "reviewer", "--format", "text", raw=True,
+        )
+        self.assertIn("Task: down | Actor: B | Role: reviewer", rev_text)
+        self.assertIn(down_sub["id"], rev_text)
+        self.assertIn("approve", rev_text)
+        self.assertIn("changes", rev_text)
+
+        # Default status vs --compact status.
+        default_st = self.cli(self.root, "status", "--manifest", str(self.manifest))
+        self.assertIn("pendingMessages", default_st)
+        self.assertIn("connections", default_st)
+        self.assertEqual(len(default_st["recentEvents"]), 5)
+        submit_ev = next(e for e in default_st["recentEvents"] if e["id"] == up_sub["id"])
+        self.assertEqual(len(submit_ev["textPreview"]), 110)
+
+        compact_st = self.cli(
+            self.root, "status", "--manifest", str(self.manifest),
+            "--compact", "--plan", str(plan_path), "--recent", "3",
+        )
+        self.assertNotIn("pendingMessages", compact_st)
+        self.assertNotIn("connections", compact_st)
+        self.assertEqual(compact_st["server"], {"running": False})
+        self.assertEqual(compact_st["progress"], {"released": 1, "total": 2})
+        self.assertEqual(len(compact_st["recentEvents"]), 3)
+        self.assertNotIn("releaseId", compact_st["tasks"][0])
+        self.assertNotIn("reviewer", compact_st["tasks"][1])
+
+        compact_with_long = self.cli(
+            self.root, "status", "--manifest", str(self.manifest), "--compact", "--recent", "10",
+        )
+        compact_up_sub = next(e for e in compact_with_long["recentEvents"] if e["id"] == up_sub["id"])
+        self.assertEqual(len(compact_up_sub["textPreview"]), 83)
+        self.assertTrue(compact_up_sub["textPreview"].endswith("..."))
+
+        # Default compact recent limit is 5, and --recent 0 returns [].
+        compact_zero = self.cli(
+            self.root, "status", "--manifest", str(self.manifest), "--compact", "--recent", "0",
+        )
+        self.assertEqual(compact_zero["recentEvents"], [])
+
+        # Live probe_server trimming and server.plan fallback in --compact mode.
+        import run as run_mod
+        from unittest import mock
+        fake_live = {
+            "ok": True,
+            "run": "ext",
+            "manifest": str(self.manifest),
+            "pid": 123,
+            "url": "http://127.0.0.1:9999/",
+            "startedAt": "2026-01-01T00:00:00Z",
+            "uiGets": 1,
+            "statePolls": 2,
+            "eventCount": 5,
+            "plan": {"released": 1, "total": 3},
+        }
+        with mock.patch.object(run_mod.coordination, "probe_server", return_value=fake_live):
+            ns = type("Args", (), {
+                "manifest": self.manifest, "task": None, "actor": None,
+                "include_text": False, "compact": True, "recent": None, "plan": None,
+            })()
+            st_live = run_mod.board_status(ns)
+        self.assertEqual(st_live["server"], {
+            "running": True,
+            "panelLoaded": True,
+            "url": "http://127.0.0.1:9999/",
+            "eventCount": 5,
+            "plan": {"released": 1, "total": 3},
+        })
+        self.assertEqual(st_live["progress"], {"released": 1, "total": 3})
+        self.assertEqual(len(st_live["recentEvents"]), 5)
+
+        fake_live_path = {**fake_live, "plan": str(plan_path)}
+        with mock.patch.object(run_mod.coordination, "probe_server", return_value=fake_live_path):
+            ns_path = type("Args", (), {
+                "manifest": self.manifest, "task": None, "actor": None,
+                "include_text": False, "compact": True, "recent": None, "plan": None,
+            })()
+            st_live_path = run_mod.board_status(ns_path)
+        self.assertEqual(st_live_path["server"]["plan"], str(plan_path))
+        self.assertEqual(st_live_path["progress"], {"released": 1, "total": 2})
+
+
 if __name__ == "__main__":
     unittest.main()

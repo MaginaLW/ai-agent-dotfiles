@@ -21,6 +21,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 import coordination as board
 from coordination import _addressed_mail, _matches_receipt, _unique_events, delivery_receipts
 

@@ -930,6 +930,293 @@ class CoordinationProtocolTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertFalse((copy_dir / "__pycache__").exists())
 
+    def test_plan_cli_persistence_in_server_info_and_health(self) -> None:
+        plan_path = self.board.root / "plan.json"
+        self.board.write_json(
+            plan_path,
+            {
+                "run": RUN,
+                "tasks": [
+                    {
+                        "id": "t1",
+                        "verify": "python -m unittest",
+                        "files_modified": ["a.py"],
+                        "review_mode": "self",
+                    }
+                ],
+            },
+        )
+        # Missing file or directory passed to --plan must exit 2.
+        for bad_target in (self.board.root / "missing-plan.json", self.board.root):
+            bad_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SCRIPT),
+                    "--manifest",
+                    str(self.board.manifest_path),
+                    "--plan",
+                    str(bad_target),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(bad_proc.returncode, 2)
+
+        info_path = coordination.server_info_path(self.board.manifest_path)
+        non_norm = os.path.join(str(self.board.root), ".", "plan.json")
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT),
+                "--manifest",
+                str(self.board.manifest_path),
+                "--plan",
+                non_norm,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None
+            url = proc.stdout.readline().strip()
+            self.assertRegex(url, r"^http://127\.0\.0\.1:\d+/$")
+            server_info = json.loads(info_path.read_text(encoding="utf-8"))
+            expected_plan = os.path.abspath(os.path.normpath(str(plan_path)))
+            self.assertEqual(server_info.get("plan"), expected_plan)
+            with urllib.request.urlopen(f"{url}api/health", timeout=3) as resp:
+                health = json.load(resp)
+            self.assertEqual(health.get("plan"), expected_plan)
+            with urllib.request.urlopen(f"{url}api/state", timeout=3) as resp:
+                state = json.load(resp)
+            self.assertEqual(state["plan"]["path"], expected_plan)
+            self.assertEqual(state["plan"]["progress"], {"released": 0, "total": 1})
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+
+        # Without --plan, "plan" must be omitted from board-server.json and /api/health.
+        info_path.unlink(missing_ok=True)
+        plain_proc = subprocess.Popen(
+            [sys.executable, "-B", str(SCRIPT), "--manifest", str(self.board.manifest_path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert plain_proc.stdout is not None
+            plain_url = plain_proc.stdout.readline().strip()
+            plain_info = json.loads(info_path.read_text(encoding="utf-8"))
+            self.assertNotIn("plan", plain_info)
+            with urllib.request.urlopen(f"{plain_url}api/health", timeout=3) as resp:
+                plain_health = json.load(resp)
+            self.assertNotIn("plan", plain_health)
+        finally:
+            plain_proc.terminate()
+            plain_proc.wait(timeout=5)
+            if plain_proc.stdout:
+                plain_proc.stdout.close()
+            if plain_proc.stderr:
+                plain_proc.stderr.close()
+
+    def test_derive_board_state_waves_unassigned_and_backward_compat(self) -> None:
+        v1 = digest("wave-1-output")
+        self.board.publish("Lead", {"id": "a1", "type": "assign", "task": "t1", "to": "A"})
+        self.board.publish("A", {"id": "s1", "type": "submit", "task": "t1", "version": v1})
+        self.board.publish("Lead", {"id": "r1", "type": "release", "task": "t1", "version": v1})
+        self.board.publish("Lead", {"id": "d2", "type": "depends", "task": "t2", "dependsOn": ["t1"]})
+        self.board.publish("Lead", {"id": "d3", "type": "depends", "task": "t3", "dependsOn": ["t1", "t1b"]})
+
+        # derive_state() and --archive remain 100% backward compatible.
+        base_state = self.board.state()
+        self.assertEqual(
+            set(base_state.keys()),
+            {"run", "actors", "tasks", "events", "edges", "connections", "receipts"},
+        )
+        self.assertNotIn("unassignedTasks", base_state)
+        self.assertNotIn("plan", base_state)
+        archive_dir = self.board.root / "archive-compat"
+        arch_proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT),
+                "--manifest",
+                str(self.board.manifest_path),
+                "--archive",
+                str(archive_dir),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        self.assertIn("archived 5 events", arch_proc.stdout)
+        self.assertEqual(
+            coordination.derive_state(coordination.load_manifest(archive_dir / "manifest.json")),
+            base_state,
+        )
+
+        manifest = self.board.loaded_manifest()
+        no_plan_state = coordination.derive_board_state(manifest)
+        self.assertNotIn("plan", no_plan_state)
+        self.assertEqual(
+            no_plan_state["unassignedTasks"],
+            [
+                {"id": "t2", "dependsOn": ["t1"]},
+                {"id": "t3", "dependsOn": ["t1", "t1b"]},
+            ],
+        )
+
+        plan_path = self.board.root / "plan.json"
+        plan_payload = {
+            "run": RUN,
+            "tasks": [
+                {
+                    "id": "t1",
+                    "verify": "check t1",
+                    "files_modified": ["t1.py"],
+                    "review_mode": "self",
+                },
+                {
+                    "id": "t1b",
+                    "verify": "check t1b",
+                    "files_modified": ["t1b.py"],
+                    "review_mode": "peer",
+                },
+                {
+                    "id": "t2",
+                    "depends_on": ["t1"],
+                    "verify": "check t2",
+                    "files_modified": ["t2.py"],
+                    "review_mode": "readonly",
+                },
+                {
+                    "id": "t3",
+                    "depends_on": ["t1", "t1b"],
+                    "verify": "check t3",
+                    "files_modified": ["t3.py"],
+                    "requires_review": True,
+                },
+            ],
+        }
+        self.board.write_json(plan_path, plan_payload)
+        expected_sha = coordination.hashlib.sha256(plan_path.read_bytes()).hexdigest()
+
+        with_plan = coordination.derive_board_state(manifest, plan_path=plan_path)
+        plan_view = with_plan["plan"]
+        self.assertEqual(plan_view["run"], RUN)
+        self.assertEqual(plan_view["planSha256"], expected_sha)
+        self.assertEqual(plan_view["waves"], [["t1", "t1b"], ["t2", "t3"]])
+        self.assertEqual(plan_view["progress"], {"released": 1, "total": 4})
+
+        by_id = {row["id"]: row for row in plan_view["tasks"]}
+        self.assertEqual(by_id["t1"]["wave"], 1)
+        self.assertEqual(by_id["t1"]["status"], "released")
+        self.assertEqual(by_id["t1"]["waitingFor"], [])
+        self.assertEqual(by_id["t1"]["reviewMode"], "self")
+
+        self.assertEqual(by_id["t1b"]["wave"], 1)
+        self.assertEqual(by_id["t1b"]["status"], "ready")
+        self.assertEqual(by_id["t1b"]["reviewMode"], "peer")
+
+        self.assertEqual(by_id["t2"]["wave"], 2)
+        self.assertEqual(by_id["t2"]["status"], "ready")
+        self.assertEqual(by_id["t2"]["waitingFor"], [])
+        self.assertEqual(by_id["t2"]["reviewMode"], "readonly")
+        self.assertEqual(by_id["t2"]["filesModified"], ["t2.py"])
+        self.assertEqual(by_id["t2"]["verify"], "check t2")
+
+        self.assertEqual(by_id["t3"]["wave"], 2)
+        self.assertEqual(by_id["t3"]["status"], "blocked")
+        self.assertEqual(by_id["t3"]["waitingFor"], ["t1b"])
+        self.assertTrue(by_id["t3"]["requiresReview"])
+        self.assertIsNone(by_id["t3"]["reviewMode"])
+
+        warnings_joined = "\n".join(plan_view["warnings"])
+        self.assertIn("t1b", warnings_joined)
+        self.assertIn("review_mode: 'peer'", warnings_joined)
+
+    def test_derive_board_state_graceful_plan_error_no_http_500(self) -> None:
+        plan_path = self.board.root / "bad-plan.json"
+        server = coordination.serve(self.board.loaded_manifest(), 0, plan_path=plan_path)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = server.server_address[:2]
+            url = f"http://{host}:{port}/api/state"
+
+            # 1. Missing plan file
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.load(resp)
+            self.assertIn("error", payload["plan"])
+
+            # 2. Invalid JSON
+            plan_path.write_text("{broken json", encoding="utf-8")
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.load(resp)
+            self.assertIn("error", payload["plan"])
+
+            # 3. Run mismatch
+            self.board.write_json(
+                plan_path,
+                {"run": "other-run", "tasks": [{"id": "t1", "verify": "ok"}]},
+            )
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.load(resp)
+            self.assertIn("does not match", payload["plan"]["error"])
+
+            # 4. Invalid review_mode / conflict with requires_review
+            self.board.write_json(
+                plan_path,
+                {
+                    "run": RUN,
+                    "tasks": [
+                        {
+                            "id": "t1",
+                            "verify": "ok",
+                            "review_mode": "readonly",
+                            "requires_review": True,
+                        }
+                    ],
+                },
+            )
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.load(resp)
+            self.assertIn("cannot be combined", payload["plan"]["error"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+    def test_coordination_html_smart_workflow_and_wave_rendering(self) -> None:
+        html_path = SCRIPT.with_name("coordination.html")
+        html = html_path.read_text(encoding="utf-8")
+        # Smart default mode: tracks userSelectedMode and picks workflow when connections==0 and workflow edges exist.
+        self.assertIn("userSelectedMode", html)
+        self.assertIn('byId("mode").value = (s.connections.length === 0 && hasWorkflowEdges) ? "workflow" : "communication"', html)
+        self.assertIn('byId("mode").onchange = () => {userSelectedMode = true;', html)
+        # Wave & plan-aware overview + unassigned tasks + detail fields + decluttered member cards.
+        self.assertIn('"第 "+waveNum+" 波"', html)
+        self.assertIn('"已放行 "+progress.released+" / "+progress.total', html)
+        self.assertIn("snapshot.unassignedTasks", html)
+        self.assertIn("待派工 / 等待前置", html)
+        for field in ("verify", "filesModified", "waitingFor", "reviewMode"):
+            self.assertIn(field, html)
+        self.assertIn("if (sent > 0 || received > 0)", html)
+
 
 if __name__ == "__main__":
     unittest.main()

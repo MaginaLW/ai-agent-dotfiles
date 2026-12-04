@@ -21,6 +21,16 @@ section {padding:15px;min-width:0}
 .cards > button,.item {text-align:left;padding:8px 10px;overflow-wrap:anywhere}
 .cards > button {display:grid;align-content:start;gap:3px}
 .cards strong {color:var(--green)} .alert {color:var(--warn)}
+.waves {display:grid;gap:12px;margin-top:8px}
+.wave-group {display:grid;gap:6px}
+.wave-title {font-size:13px;color:var(--muted);font-weight:600}
+.wave-group .cards {margin-top:0}
+.cards > button.unassigned {border-style:dashed;opacity:.88}
+.cards > button.blocked strong {color:var(--warn)}
+.plan-warnings {margin-top:8px;padding:7px 10px;border:1px solid var(--warn);border-radius:8px;font-size:12px;color:var(--warn);display:grid;gap:3px}
+.plan-warnings summary {cursor:pointer;font-weight:600}
+.badge-warn {display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid var(--warn);border-radius:999px;font-size:11px;color:var(--warn)}
+.task-detail {margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--line)}
 button:hover,button[aria-pressed=true] {background:var(--wash)}
 button[aria-pressed=true] {border-color:var(--green)}
 .filters {margin:9px 0 4px}.filters label {display:flex;align-items:center;gap:5px} select {max-width:200px}
@@ -36,7 +46,7 @@ button[aria-pressed=true] {border-color:var(--green)}
 <main>
 <header><div><h1>团队协作看板</h1><small id="run"></small></div><span id="connection" role="status">正在连接…</span></header>
 <div class="overview">
-<section><div class="bar"><h2>任务</h2><small id="count"></small></div><div id="tasks" class="cards"></div></section>
+<section><div class="bar"><h2>任务</h2><small id="count"></small></div><div id="planBanner"></div><div id="tasks" class="cards"></div></section>
 <section><div class="bar"><h2>成员</h2><small id="memberCount"></small></div><div id="members" class="cards"></div></section>
 </div>
 <section>
@@ -56,7 +66,7 @@ button[aria-pressed=true] {border-color:var(--green)}
 <script>
 "use strict";
 const byId = id => document.getElementById(id);
-const stateLabels = {assigned:"已派工",submitted:"已提交",returned:"退回修复",approved:"复验通过",released:"已放行",blocked:"阻塞"};
+const stateLabels = {assigned:"已派工",submitted:"已提交",returned:"退回修复",approved:"复验通过",released:"已放行",blocked:"阻塞",ready:"可派工",unassigned:"待派工 / 等待前置"};
 const action = {assign:"派工",message:"发送",reply:"回复",ack:"确认收到",submit:"提交",changes:"退回",approve:"审查通过",release:"放行",depends:"依赖"};
 const alerts = {"missing review":"等待独立审查","returned review":"审查已退回","stale review":"审查对应旧版本","conflicting task id":"同一任务存在冲突分工"};
 const receiptLabels = {pending:"等待回执",acknowledged:"已确认收到",replied:"已回复"};
@@ -64,7 +74,7 @@ const communication = new Set(["message","reply","ack"]);
 const localTime = iso => new Date(iso).toLocaleTimeString("zh-CN", {hour12:false});
 const actor = name => String(name || "").replace(/^@/,"");
 const firstSeen = new Map();
-let previous = "", snapshot, eventKeys, occurrences, selected = "", activeLink = "";
+let previous = "", snapshot, eventKeys, occurrences, selected = "", activeLink = "", userSelectedMode = false;
 
 function element(tag, text, className) {
   const el = document.createElement(tag);
@@ -92,6 +102,35 @@ function selectEvent(e) {
   }
   const detail = byId("detail");
   detail.replaceChildren();
+  const filteredTask = byId("taskFilter").value;
+  const targetTaskId = filteredTask || (e ? e.task : "");
+  const planTask = targetTaskId && snapshot?.plan && !snapshot.plan.error
+    ? snapshot.plan.tasks.find(item => item.id === targetTaskId) : null;
+  const unassignedTask = !planTask && targetTaskId && Array.isArray(snapshot?.unassignedTasks)
+    ? snapshot.unassignedTasks.find(item => item.id === targetTaskId) : null;
+  if (planTask) {
+    const block = element("div",null,e ? "task-detail" : "");
+    const statusText = stateLabels[planTask.status] || planTask.status;
+    const waitingText = planTask.waitingFor && planTask.waitingFor.length ? planTask.waitingFor.join("、") : "无";
+    const filesText = planTask.filesModified && planTask.filesModified.length ? planTask.filesModified.join("、") : "无";
+    const modeText = planTask.reviewMode || (planTask.requiresReview ? "peer" : "按需");
+    const taskLines = [
+      "审查模式 (reviewMode): "+modeText,
+      "等待前置 (waitingFor): "+waitingText,
+      planTask.dependsOn && planTask.dependsOn.length && "前置依赖: "+planTask.dependsOn.join("、"),
+      "改动文件 (filesModified): "+filesText,
+      "验收条件 (verify): "+planTask.verify
+    ];
+    block.append(element("h3","任务 "+planTask.id+" · 第 "+planTask.wave+" 波 · "+statusText),
+      element("p",taskLines.filter(Boolean).join("\n")));
+    detail.append(block);
+  } else if (unassignedTask) {
+    const block = element("div",null,e ? "task-detail" : "");
+    const depsText = unassignedTask.dependsOn && unassignedTask.dependsOn.length ? unassignedTask.dependsOn.join("、") : "无";
+    block.append(element("h3","任务 "+unassignedTask.id+" · "+stateLabels.unassigned),
+      element("p","等待前置 (waitingFor): "+depsText));
+    detail.append(block);
+  }
   if (!e) return;
   const followups = snapshot.events.filter(item => item.replyTo === e.id).map(item => action[item.type]+" "+item.id);
   const receipt = snapshot.receipts && Object.hasOwn(snapshot.receipts,e.id) ? snapshot.receipts[e.id] : null;
@@ -123,22 +162,101 @@ function toggleFilter(id,value) {
   activeLink = "";
   draw();
 }
+function taskCard(taskId, boardTask, planTask, lastContact) {
+  const card = element("button");
+  const status = boardTask ? boardTask.status : (planTask ? planTask.status : "unassigned");
+  const isUnassigned = !boardTask;
+  const classes = [];
+  if (isUnassigned) classes.push("unassigned");
+  if (status === "blocked") classes.push("blocked");
+  if (classes.length) card.className = classes.join(" ");
+  card.setAttribute("aria-pressed",String(byId("taskFilter").value === taskId));
+  card.append(element("h3",taskId),element("strong",stateLabels[status] || status));
+  if (boardTask) {
+    const modeFallback = planTask && planTask.reviewMode ? planTask.reviewMode : "按需";
+    card.append(element("span","负责 "+boardTask.owner+"　审查 "+(boardTask.reviewer || modeFallback)));
+    const contact = lastContact.get(taskId);
+    if (contact) card.append(element("small","最近通信 "+route(contact)+" · "+action[contact.type]));
+    for (const warning of boardTask.alerts) card.append(element("small",alerts[warning] || warning,"alert"));
+  } else if (planTask) {
+    if (planTask.waitingFor && planTask.waitingFor.length) {
+      card.append(element("span","等待前置 "+planTask.waitingFor.join("、"),"muted"));
+    } else {
+      const modeHint = planTask.reviewMode ? " · 审查模式 "+planTask.reviewMode : (planTask.requiresReview ? " · 需独立审查" : "");
+      card.append(element("span","待派工"+modeHint,"muted"));
+    }
+  }
+  card.onclick = () => toggleFilter("taskFilter",taskId);
+  return card;
+}
+function unassignedCard(ut) {
+  const card = element("button",null,"unassigned");
+  card.setAttribute("aria-pressed",String(byId("taskFilter").value === ut.id));
+  card.append(element("h3",ut.id),element("strong",stateLabels.unassigned));
+  const depsText = ut.dependsOn && ut.dependsOn.length ? "前置依赖 "+ut.dependsOn.join("、") : "等待派工";
+  card.append(element("span",depsText,"muted"));
+  card.onclick = () => toggleFilter("taskFilter",ut.id);
+  return card;
+}
 function overview() {
-  const tasks = byId("tasks");
+  const tasks = byId("tasks"), count = byId("count"), banner = byId("planBanner");
   tasks.replaceChildren();
-  byId("count").textContent = snapshot.tasks.length+" 项";
-  if (!snapshot.tasks.length) tasks.append(element("p","等待派工。","muted"));
+  banner.replaceChildren();
   const lastContact = new Map();
   for (const e of snapshot.events) if (communication.has(e.type)) lastContact.set(e.task,e);
-  for (const t of snapshot.tasks) {
-    const card = element("button"), contact = lastContact.get(t.id);
-    card.setAttribute("aria-pressed",String(byId("taskFilter").value === t.id));
-    card.append(element("h3",t.id),element("strong",stateLabels[t.status] || t.status),
-      element("span","负责 "+t.owner+"　审查 "+(t.reviewer || "按需")));
-    if (contact) card.append(element("small","最近通信 "+route(contact)+" · "+action[contact.type]));
-    for (const warning of t.alerts) card.append(element("small",alerts[warning] || warning,"alert"));
-    card.onclick = () => toggleFilter("taskFilter",t.id);
-    tasks.append(card);
+  const boardById = new Map(snapshot.tasks.map(t => [t.id,t]));
+  const unassignedList = Array.isArray(snapshot.unassignedTasks) ? snapshot.unassignedTasks : [];
+  const plan = snapshot.plan;
+  if (plan && plan.error) {
+    banner.append(element("div","计划加载失败："+plan.error,"plan-warnings"));
+  }
+  if (plan && !plan.error) {
+    const progress = plan.progress || {released:0,total:plan.tasks.length};
+    count.replaceChildren(document.createTextNode("已放行 "+progress.released+" / "+progress.total));
+    const warnings = Array.isArray(plan.warnings) ? plan.warnings : [];
+    if (warnings.length) {
+      count.append(element("span","提示 "+warnings.length,"badge-warn"));
+      const details = element("details",null,"plan-warnings");
+      details.append(element("summary","计划提示 ("+warnings.length+")"));
+      for (const w of warnings) details.append(element("div",w));
+      banner.append(details);
+    }
+    tasks.className = "waves";
+    const byWave = new Map();
+    const planIds = new Set();
+    for (const pt of plan.tasks) {
+      planIds.add(pt.id);
+      if (!byWave.has(pt.wave)) byWave.set(pt.wave,[]);
+      byWave.get(pt.wave).push(pt);
+    }
+    for (const [waveNum,waveTasks] of [...byWave.entries()].sort((a,b) => a[0]-b[0])) {
+      const group = element("div",null,"wave-group");
+      group.append(element("h3","第 "+waveNum+" 波","wave-title"));
+      const grid = element("div",null,"cards");
+      for (const pt of waveTasks) grid.append(taskCard(pt.id,boardById.get(pt.id),pt,lastContact));
+      group.append(grid);
+      tasks.append(group);
+    }
+    const extraBoard = snapshot.tasks.filter(t => !planIds.has(t.id));
+    const extraUnassigned = unassignedList.filter(ut => !planIds.has(ut.id) && !boardById.has(ut.id));
+    if (extraBoard.length || extraUnassigned.length) {
+      const group = element("div",null,"wave-group");
+      group.append(element("h3","计划外任务","wave-title"));
+      const grid = element("div",null,"cards");
+      for (const t of extraBoard) grid.append(taskCard(t.id,t,null,lastContact));
+      for (const ut of extraUnassigned) grid.append(unassignedCard(ut));
+      group.append(grid);
+      tasks.append(group);
+    }
+  } else {
+    tasks.className = "cards";
+    const pendingUnassigned = unassignedList.filter(ut => !boardById.has(ut.id));
+    count.textContent = pendingUnassigned.length
+      ? snapshot.tasks.length+" 项已派工 · "+pendingUnassigned.length+" 项待派工"
+      : snapshot.tasks.length+" 项";
+    if (!snapshot.tasks.length && !pendingUnassigned.length) tasks.append(element("p","等待派工。","muted"));
+    for (const t of snapshot.tasks) tasks.append(taskCard(t.id,t,null,lastContact));
+    for (const ut of pendingUnassigned) tasks.append(unassignedCard(ut));
   }
   const members = byId("members");
   members.replaceChildren();
@@ -150,8 +268,8 @@ function overview() {
     const owned = snapshot.tasks.filter(t => t.owner === name).length;
     const reviewed = snapshot.tasks.filter(t => t.reviewer === name).length;
     card.setAttribute("aria-pressed",String(byId("memberFilter").value === name));
-    card.append(element("h3",name),element("span","负责 "+owned+" 项 · 审查 "+reviewed+" 项"),
-      element("small","发送 "+sent+" 条 · 收到 "+received+" 条"));
+    card.append(element("h3",name),element("span","负责 "+owned+" 项 · 审查 "+reviewed+" 项"));
+    if (sent > 0 || received > 0) card.append(element("small","发送 "+sent+" 条 · 收到 "+received+" 条"));
     card.onclick = () => toggleFilter("memberFilter",name);
     members.append(card);
   }
@@ -256,12 +374,19 @@ function render(s) {
     if (!firstSeen.has(key)) firstSeen.set(key,now);
   }
   byId("run").textContent = s.run;
-  options("taskFilter",[...new Set([...s.tasks.map(t => t.id),...s.events.map(e => e.task)])].sort());
+  const hasWorkflowEdges = s.edges.some(e => !communication.has(e.type));
+  if (!userSelectedMode) {
+    byId("mode").value = (s.connections.length === 0 && hasWorkflowEdges) ? "workflow" : "communication";
+  }
+  const planTaskIds = s.plan && !s.plan.error ? s.plan.tasks.map(t => t.id) : [];
+  const unassignedIds = Array.isArray(s.unassignedTasks) ? s.unassignedTasks.map(t => t.id) : [];
+  options("taskFilter",[...new Set([...s.tasks.map(t => t.id),...planTaskIds,...unassignedIds,...s.events.map(e => e.task)])].sort());
   options("memberFilter",s.actors);
   draw();
 }
 options("typeFilter",Object.keys(action),action);
-for (const id of ["mode","taskFilter","memberFilter","typeFilter"]) byId(id).onchange = () => {activeLink = ""; draw()};
+byId("mode").onchange = () => {userSelectedMode = true; activeLink = ""; draw()};
+for (const id of ["taskFilter","memberFilter","typeFilter"]) byId(id).onchange = () => {activeLink = ""; draw()};
 byId("clear").onclick = () => {
   for (const id of ["taskFilter","memberFilter","typeFilter"]) byId(id).value = "";
   activeLink = ""; draw();
