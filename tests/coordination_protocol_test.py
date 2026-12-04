@@ -895,6 +895,41 @@ class CoordinationProtocolTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    def test_lead_assignment_error_mentions_coordinator_and_no_pycache(self) -> None:
+        for fields in ({"to": "Lead"}, {"to": "A", "reviewer": "Lead"}):
+            with self.assertRaisesRegex(
+                ValueError,
+                r"Lead is the coordinator and cannot be assigned as owner or reviewer \(owner and reviewer must be plain executors\)",
+            ):
+                coordination._validate_event(
+                    {
+                        "id": "bad-lead",
+                        "run": RUN,
+                        "from": "Lead",
+                        "type": "assign",
+                        "task": "t",
+                        "at": "2026-01-01T00:00:00Z",
+                        **fields,
+                    },
+                    run=RUN,
+                    actor="Lead",
+                    actors=self.board.actor_dirs,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dir = Path(tmp) / "scripts"
+            import shutil
+            shutil.copytree(SCRIPT.parent, copy_dir, ignore=shutil.ignore_patterns("__pycache__"))
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+            proc = subprocess.run(
+                [sys.executable, str(copy_dir / "coordination.py"),
+                 "--manifest", str(self.board.manifest_path),
+                 "--archive", str(Path(tmp) / "archive-no-pycache")],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((copy_dir / "__pycache__").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

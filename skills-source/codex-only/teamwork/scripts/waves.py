@@ -7,6 +7,8 @@ import argparse
 import hashlib
 import json
 import sys
+
+sys.dont_write_bytecode = True
 from collections import Counter, defaultdict
 from graphlib import CycleError, TopologicalSorter
 from itertools import combinations
@@ -210,6 +212,116 @@ def resume(plan, waves, gate, digest, board):
     return result
 
 
+def collect_warnings(tasks, waves, board=None, rows=None):
+    warnings = []
+    ancestors = {}
+    for wave in waves:
+        for key in wave:
+            deps = tasks[key]["depends_on"]
+            ancestors[key] = set(deps).union(*(ancestors[dep] for dep in deps))
+
+    unordered_pairs = [
+        (a, b)
+        for a, b in combinations(sorted(tasks), 2)
+        if a not in ancestors[b] and b not in ancestors[a]
+    ]
+
+    empty_pairs = [
+        (a, b)
+        for a, b in unordered_pairs
+        if not tasks[a]["files_modified"] and not tasks[b]["files_modified"]
+    ]
+    if empty_pairs:
+        involved = sorted({key for pair in empty_pairs for key in pair})
+        if len(empty_pairs) == 1:
+            a, b = empty_pairs[0]
+            warnings.append(
+                f"unordered tasks {a!r} and {b!r} both have empty files_modified; "
+                "declare files_modified or depends_on to guard against concurrent writes"
+            )
+        else:
+            warnings.append(
+                f"unordered tasks {', '.join(repr(t) for t in involved)} have empty files_modified "
+                f"across {len(empty_pairs)} unordered pairs; declare files_modified or depends_on "
+                "to guard against concurrent writes"
+            )
+
+    if board is None:
+        return warnings
+
+    events = board.get("events", [])
+    id_counts = Counter(event["id"] for event in events)
+    existing = {task["id"]: task for task in board.get("tasks", [])}
+    rows_map = rows or {}
+
+    assign_idx = {}
+    event_pos = {}
+    board_deps = defaultdict(set)
+    for i, event in enumerate(events):
+        if id_counts[event["id"]] != 1:
+            continue
+        event_pos[event["id"]] = i
+        key = event["task"]
+        if event["type"] == "assign" and key not in assign_idx:
+            assign_idx[key] = i
+        elif event["type"] == "depends":
+            deps = event["dependsOn"]
+            board_deps[key].update({deps} if isinstance(deps, str) else set(deps))
+
+    active_non_released = {"assigned", "review", "release", "rework"}
+    for a, b in unordered_pairs:
+        row_a = rows_map.get(a, {})
+        row_b = rows_map.get(b, {})
+        board_a = existing.get(a, {})
+        board_b = existing.get(b, {})
+        owner_a = row_a.get("owner") or board_a.get("owner")
+        owner_b = row_b.get("owner") or board_b.get("owner")
+        if not owner_a or owner_a != owner_b:
+            continue
+        both_non_released = (
+            row_a.get("status") in active_non_released
+            and row_b.get("status") in active_non_released
+        )
+        overlapping_lifetime = False
+        if a in assign_idx and b in assign_idx:
+            rel_a = event_pos.get(board_a.get("releaseId")) if board_a.get("releaseId") else None
+            rel_b = event_pos.get(board_b.get("releaseId")) if board_b.get("releaseId") else None
+            if (rel_b is None or assign_idx[a] < rel_b) and (rel_a is None or assign_idx[b] < rel_a):
+                overlapping_lifetime = True
+        if both_non_released or overlapping_lifetime:
+            warnings.append(
+                f"unordered tasks {a!r} and {b!r} share owner {owner_a!r} concurrently; "
+                "use distinct actors for parallel wave tasks or serialize after release"
+            )
+
+    missing_depends = []
+    for key in sorted(tasks):
+        missing = sorted(set(tasks[key]["depends_on"]) - board_deps[key])
+        if missing:
+            missing_depends.append(f"{key}: {missing}")
+    if missing_depends:
+        warnings.append(
+            f"plan depends_on edges missing from board depends events ({'; '.join(missing_depends)}); "
+            "run `run.py publish sync-depends --manifest ... --plan ...` to mirror them"
+        )
+
+    for key in sorted(tasks):
+        current = existing.get(key)
+        if current and current.get("reviewer") and not tasks[key].get("requires_review", False):
+            warnings.append(
+                f"task {key!r} assigns board reviewer {current['reviewer']!r} while plan.json omits requires_review: true"
+            )
+
+    extra_tasks = set(existing) - set(tasks)
+    if extra_tasks:
+        warnings.append(
+            f"board contains task(s) absent from plan.json: {sorted(extra_tasks)}; "
+            "avoid deleting or renaming started tasks mid-run"
+        )
+
+    return warnings
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
@@ -224,7 +336,13 @@ def main():
             if board["run"] != run:
                 raise ValueError("plan and board run names differ")
             rows = resume(tasks, waves, gate, digest, board)
-            output.update(tasks=rows, complete=all(row["status"] == "released" for row in rows.values()))
+            output.update(
+                tasks=rows,
+                complete=all(row["status"] == "released" for row in rows.values()),
+                warnings=collect_warnings(tasks, waves, board=board, rows=rows),
+            )
+        else:
+            output["warnings"] = collect_warnings(tasks, waves)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"waves: {exc}\n")
     print(json.dumps(output, indent=2, ensure_ascii=True))

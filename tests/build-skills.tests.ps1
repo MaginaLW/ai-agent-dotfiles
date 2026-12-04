@@ -27,6 +27,9 @@ try {
     Add-Skill $repo 'claude-only' 'retired'
     Set-TestFile (Join-Path $repo 'skills-source/shared/alpha/CREATION-LOG.md') "log`n"
     Set-TestFile (Join-Path $repo 'skills-source/shared/alpha/agents/openai.yaml') "agent`n"
+    Set-TestFile (Join-Path $repo 'skills-source/codex-only/beta/scripts/__pycache__/mod.cpython-312.pyc') "pyc`n"
+    Set-TestFile (Join-Path $repo 'skills-source/codex-only/beta/scripts/stale.pyc') "pyc`n"
+    Set-TestFile (Join-Path $repo 'skills-source/codex-only/beta/scripts/stale.pyo') "pyo`n"
     $r = Invoke-Build $repo
     Assert-TestCondition ($r.Code -eq 0) "a clean build exits 0 ($($r.Out))"
     Assert-TestCondition (
@@ -46,6 +49,11 @@ try {
     Assert-TestCondition (
         (-not (Test-Path -LiteralPath (Join-Path $repo 'codex/skills/alpha/CREATION-LOG.md')))
     ) 'CREATION-LOG.md is excluded from generated roots'
+    Assert-TestCondition (
+        (-not (Test-Path -LiteralPath (Join-Path $repo 'codex/skills/beta/scripts/__pycache__'))) -and
+        (-not (Test-Path -LiteralPath (Join-Path $repo 'codex/skills/beta/scripts/stale.pyc'))) -and
+        (-not (Test-Path -LiteralPath (Join-Path $repo 'codex/skills/beta/scripts/stale.pyo')))
+    ) '__pycache__, *.pyc, and *.pyo are excluded from generated roots'
     Assert-TestCondition (
         (Test-Path -LiteralPath (Join-Path $repo 'codex/skills/alpha/agents/openai.yaml'))
     ) 'agents/openai.yaml is preserved in Codex'

@@ -1,15 +1,17 @@
 """Create a Swarm run and publish versioned workflow events from a member's outbox."""
 
 import argparse
+from collections import Counter, defaultdict
+from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
 import os
+import re
 import sys
+
+sys.dont_write_bytecode = True  # A live skills directory is managed by the deployer.
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-if __name__ == "__main__":
-    sys.dont_write_bytecode = True  # A live skills directory is managed by the deployer.
 
 import coordination
 import member_mailbox
@@ -29,15 +31,32 @@ def _normalize_abs(path):
     return Path(os.path.abspath(os.path.normpath(os.fspath(path))))
 
 
+def _is_appcontainer_temp(path):
+    parts = [part.casefold() for part in _normalize_abs(path).parts]
+    for i in range(len(parts) - 3):
+        if (
+            parts[i] == "packages"
+            and parts[i + 1].startswith("sandbox.")
+            and parts[i + 2] == "ac"
+            and parts[i + 3] == "temp"
+        ):
+            return True
+    return False
+
+
 def initialize(directory, name, members):
     destination = _normalize_abs(directory)
     name = coordination._plain_string(name, "run")
-    if destination.exists() or destination.is_symlink():
+    if _is_appcontainer_temp(destination):
+        raise ValueError("choose a non-AppContainer run directory (avoid Windows sandbox AC\\Temp)")
+    if os.path.lexists(destination):
         raise ValueError("choose a new run directory")
     actors = {}
     local = []
     for member in ["Lead", *members]:
         actor, sep, external = member.partition("=")
+        if actors and actor.casefold() == "lead":
+            raise ValueError("Lead is added automatically as the coordinator; omit --member Lead")
         if (not coordination.ACTOR_NAME_RE.fullmatch(actor) or actor.endswith(".")
                 or _is_reserved_name(actor) or actor.casefold() in {a.casefold() for a in actors}):
             raise ValueError(f"invalid or duplicate member: {actor}")
@@ -46,6 +65,8 @@ def initialize(directory, name, members):
             if not raw_outbox.is_absolute():
                 raise ValueError(f"{actor} needs an existing absolute outbox directory")
             outbox = _normalize_abs(raw_outbox)
+            if _is_appcontainer_temp(outbox):
+                raise ValueError(f"{actor} outbox cannot be inside Windows sandbox AC\\Temp: {outbox}")
             if not coordination._is_directory_no_symlink(outbox):
                 raise ValueError(f"{actor} needs an existing absolute outbox directory")
         else:
@@ -61,6 +82,16 @@ def initialize(directory, name, members):
                     or any(coordination._same_path(outbox, parent) for parent in other.parents)
                     or any(coordination._same_path(other, parent) for parent in outbox.parents)):
                 raise ValueError("members need disjoint outboxes")
+    ancestor = destination.parent
+    while not os.path.lexists(ancestor):
+        parent = ancestor.parent
+        if parent == ancestor:
+            break
+        ancestor = parent
+    if not coordination._is_directory_no_symlink(ancestor):
+        raise ValueError("choose an existing parent directory without filesystem links")
+    if not destination.parent.exists():
+        destination.parent.mkdir(parents=True, exist_ok=True)
     if not coordination._is_directory_no_symlink(destination.parent):
         raise ValueError("choose an existing parent directory without filesystem links")
     with TemporaryDirectory(dir=destination.parent) as temporary:
@@ -107,9 +138,97 @@ def event_fields(args):
     return fields
 
 
+def _unique_json_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _sync_depends(manifest, state, plan_path):
+    raw = plan_path.read_bytes()
+    plan_sha256 = hashlib.sha256(raw).hexdigest()
+    plan = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_json_fields)
+    if not isinstance(plan, dict):
+        raise ValueError("plan must be a JSON object")
+    plan_run = coordination._plain_string(plan.get("run"), "run")
+    if plan_run != manifest.run:
+        raise ValueError("plan and board run names differ")
+    raw_tasks = plan.get("tasks")
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        raise ValueError("tasks must be a nonempty array")
+    plan_tasks = {}
+    for item in raw_tasks:
+        if not isinstance(item, dict):
+            raise ValueError("each plan task must be an object")
+        task_id = coordination._plain_string(item.get("id"), "task id")
+        if task_id in plan_tasks:
+            raise ValueError(f"duplicate task {task_id!r}")
+        raw_deps = item.get("depends_on", [])
+        if not isinstance(raw_deps, list):
+            raise ValueError(f"{task_id}.depends_on must be an array")
+        deps = [coordination._plain_string(dep, "depends_on") for dep in raw_deps]
+        if len(deps) != len(set(deps)):
+            raise ValueError(f"{task_id}.depends_on contains a duplicate")
+        if task_id in deps:
+            raise ValueError("a task cannot depend on itself")
+        plan_tasks[task_id] = sorted(deps)
+    for task_id, deps in plan_tasks.items():
+        unknown = set(deps) - set(plan_tasks)
+        if unknown:
+            raise ValueError(f"{task_id} depends on unknown tasks {sorted(unknown)}")
+    sorter = TopologicalSorter(plan_tasks)
+    try:
+        sorter.prepare()
+    except CycleError as exc:
+        raise ValueError("dependency cycle: " + " -> ".join(exc.args[1])) from exc
+
+    events = state["events"]
+    id_counts = Counter(event["id"] for event in events)
+    board_deps = defaultdict(set)
+    for event in events:
+        if id_counts[event["id"]] != 1 or event["type"] != "depends":
+            continue
+        raw_on = event["dependsOn"]
+        board_deps[event["task"]].update({raw_on} if isinstance(raw_on, str) else set(raw_on))
+
+    for task_id, deps in plan_tasks.items():
+        extra = board_deps[task_id] - set(deps)
+        if extra:
+            raise ValueError(f"board dependency for {task_id!r} absent from plan: {sorted(extra)}")
+
+    published = []
+    skipped = []
+    for task_id, deps in plan_tasks.items():
+        existing_set = board_deps[task_id]
+        if existing_set == set(deps):
+            skipped.append(task_id)
+            continue
+        missing = sorted(set(deps) - existing_set)
+        digest_input = json.dumps([task_id, missing], separators=(",", ":"), ensure_ascii=True)
+        short_hash = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:8]
+        sanitized = re.sub(r"[^A-Za-z0-9_.-]+", "-", task_id).strip(".-_") or "task"
+        sanitized = sanitized[:40]
+        key = f"sync-{sanitized}-{short_hash}"
+        event = member_mailbox.publish(
+            manifest,
+            key,
+            {"type": "depends", "task": task_id, "dependsOn": missing},
+        )
+        published.append(event)
+    return {"run": manifest.run, "plan_sha256": plan_sha256, "published": published, "skipped": skipped}
+
+
 def publish(args):
     manifest = coordination.load_manifest(args.manifest)
     actor = member_mailbox.current_actor(manifest)
+    if args.kind == "sync-depends":
+        if actor != coordination.LEAD:
+            raise ValueError("only Lead can sync plan dependencies")
+        state = coordination.derive_state(manifest)
+        return _sync_depends(manifest, state, args.plan)
     fields = event_fields(args)
     state = coordination.derive_state(manifest)
     event_id = f"{actor}/{args.kind}/{args.id}"
@@ -122,7 +241,11 @@ def publish(args):
     if existing:
         return member_mailbox.publish(manifest, args.id, fields)  # Checks identical payload on retries.
     if args.kind == "assign":
-        if task and (task["owner"], task["reviewer"]) != (args.to.lstrip("@"), args.reviewer):
+        target_owner = args.to.removeprefix("@")
+        target_reviewer = args.reviewer.removeprefix("@") if args.reviewer is not None else None
+        if target_owner == coordination.LEAD or target_reviewer == coordination.LEAD:
+            raise ValueError("Lead is the coordinator and cannot be assigned as owner or reviewer")
+        if task and (task["owner"], task["reviewer"]) != (target_owner, args.reviewer):
             raise ValueError("task already assigned to a different owner or reviewer")
     elif args.kind != "depends":
         if task is None:
@@ -146,7 +269,15 @@ def board_status(args):
     manifest = coordination.load_manifest(args.manifest)
     state = coordination.derive_state(manifest)
     live = coordination.probe_server(manifest)
-    server_info = {"running": True, **live} if live is not None else {"running": False}
+    server_info = (
+        {
+            "running": True,
+            **live,
+            "panelLoaded": bool((live.get("uiGets") or 0) >= 1 and (live.get("statePolls") or 0) >= 1),
+        }
+        if live is not None
+        else {"running": False}
+    )
     task_filter = args.task
     actor_filter = args.actor
 
@@ -268,7 +399,7 @@ def main(argv=None):
     status.add_argument("--actor", help="filter to one actor name")
     status.add_argument("--include-text", action="store_true", help="include full text on pending/recent events")
     pub = commands.add_parser("publish")
-    pub.add_argument("--manifest", type=Path, required=True)
+    pub.add_argument("--manifest", type=Path)
     kinds = pub.add_subparsers(dest="kind", required=True)
     for kind in ("assign", "depends", "submit", "changes", "approve", "release"):
         item = kinds.add_parser(kind)
@@ -288,7 +419,12 @@ def main(argv=None):
                 item.add_argument("--submission", help="pin a specific effective submission")
             if kind == "submit":
                 item.add_argument("--input", action="append", metavar="TASK=SHA256")
+    sync_depends = kinds.add_parser("sync-depends", help="mirror plan.json depends_on edges as Lead")
+    sync_depends.add_argument("--plan", required=True, type=Path)
+    sync_depends.add_argument("--manifest", type=Path, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.command == "publish" and not getattr(args, "manifest", None):
+        pub.error("the following arguments are required: --manifest")
     try:
         if args.command == "init":
             result = initialize(args.directory, args.name, args.member)
