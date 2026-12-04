@@ -277,6 +277,33 @@ class TeamworkCLI(unittest.TestCase):
         after_t2 = self.query()
         self.assertEqual(after_t2["warnings"], [])
 
+    def test_warning_when_board_task_absent_from_plan_and_archive_parity(self):
+        self.write(
+            task("kept", files_modified=["kept.txt"]),
+            task("z-removed", files_modified=["z.txt"]),
+            task("a-removed", files_modified=["a.txt"]),
+        )
+        self.assign("a-removed")
+        self.accept("a-removed", sha("a-removed"))
+        self.assign("z-removed")
+        self.assign("kept")
+
+        self.write(task("kept", files_modified=["kept.txt"]))
+        res = self.query()
+        self.assertEqual(list(res["tasks"].keys()), ["kept"])
+        self.assertEqual(
+            res["warnings"],
+            [
+                "board contains task(s) absent from plan.json: ['a-removed', 'z-removed']; "
+                "avoid deleting or renaming started tasks mid-run"
+            ],
+        )
+
+        archive = self.root / "archive-absent-task"
+        subprocess.run([sys.executable, "-B", str(BOARD), "--manifest", str(self.manifest),
+                        "--archive", str(archive)], check=True, capture_output=True)
+        self.assertEqual(self.query(manifest=archive / "manifest.json"), res)
+
     def test_gsd_frontmatter_projection_preserves_multiline_checks(self):
         # A decoded frontmatter-get response; the upstream executable round trip is separate.
         metadata = {"phase": "02-export", "plan": "01", "autonomous": "true",

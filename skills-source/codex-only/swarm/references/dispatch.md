@@ -34,3 +34,5 @@ Fix actual blockers and recheck only affected parts. Run the smallest relevant u
 ## Boundaries and fallback
 
 A success report alone is not proof. Keep commits, pushes, messages, publication, deletion, paid calls, credentials, production changes and live approvals within their actual boundaries. If delegation is unavailable or a single immediate operation would cost less inline than a handoff, execute inline with the same acceptance and review responsibilities; never spawn substitute processes solely to mimic agent roles.
+
+**Subscription-route cooldown:** When `desktop_run_task` returns `subscription_route_unavailable`, stop retrying `desktop_run_task` on every subsequent wave in the same session; fall back cleanly to native `fork_turns: "none"` `spawn_agent` and retry subscription dispatch at most once after >= 30 minutes at a new phase boundary or upon explicit user confirmation that quota/routes recovered.

@@ -46,7 +46,7 @@ python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST status A/message/b
 
 The sender runs the first and last commands. The recipient runs the middle commands. A busy recipient can call `inbox --availability busy` to see its pending count. An idle read exposes message bodies; `ack EVENT_ID` and `reply EVENT_ID` record the actual recipient's action. A stopped worker sees its messages when it next starts.
 
-Use `run.py publish --manifest MANIFEST` followed by the appropriate operation below. The publisher hashes the actual artifact bytes. A change followed by a fix needs a fresh submit event and another review.
+Use `run.py publish --manifest MANIFEST` followed by the appropriate operation below. The publisher hashes the actual artifact bytes. A change followed by a fix needs a fresh submit event and another review. Note that `assign` does **not** accept `--text`, while `submit`, `approve`, `changes`, and `release` all require both `--artifact` and `--text`.
 
 ```text
 sync-depends --plan plan.json

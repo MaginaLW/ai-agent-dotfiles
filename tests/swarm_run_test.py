@@ -310,6 +310,51 @@ class WorkflowCLI(unittest.TestCase):
             self.cli(self.board / "members" / "Lead", "publish", "--manifest", str(self.manifest),
                      "sync-depends", "--plan", str(plan_path), ok=False)
 
+    def test_sync_depends_returns_plan_sha256_and_publishes_incremental_edge(self):
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "review",
+            "tasks": [
+                {"id": "plan", "verify": "check plan"},
+                {"id": "alpha", "depends_on": ["plan"], "verify": "check alpha"},
+                {"id": "beta", "depends_on": ["plan"], "verify": "check beta"},
+            ],
+        }), encoding="utf-8-sig")
+        sha_v1 = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+
+        first = self.cli(self.board / "members" / "Lead", "publish", "--manifest", str(self.manifest),
+                         "sync-depends", "--plan", str(plan_path))
+        self.assertEqual(first["run"], "review")
+        self.assertEqual(first["plan_sha256"], sha_v1)
+        self.assertEqual(first["skipped"], ["plan"])
+        self.assertEqual([e["task"] for e in first["published"]], ["alpha", "beta"])
+
+        plan_path.write_text(json.dumps({
+            "run": "review",
+            "tasks": [
+                {"id": "plan", "verify": "check plan"},
+                {"id": "alpha", "depends_on": ["plan"], "verify": "check alpha"},
+                {"id": "beta", "depends_on": ["plan", "alpha"], "verify": "check beta"},
+            ],
+        }), encoding="utf-8")
+        sha_v2 = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+        self.assertNotEqual(sha_v1, sha_v2)
+
+        second = self.cli(self.board / "members" / "Lead", "publish", "--manifest", str(self.manifest),
+                          "sync-depends", "--plan", str(plan_path))
+        self.assertEqual(second["run"], "review")
+        self.assertEqual(second["plan_sha256"], sha_v2)
+        self.assertEqual(second["skipped"], ["plan", "alpha"])
+        self.assertEqual(len(second["published"]), 1)
+        self.assertEqual(second["published"][0]["task"], "beta")
+        self.assertEqual(second["published"][0]["dependsOn"], ["alpha"])
+
+        third = self.cli(self.board / "members" / "Lead", "publish", "--manifest", str(self.manifest),
+                         "sync-depends", "--plan", str(plan_path))
+        self.assertEqual(third["plan_sha256"], sha_v2)
+        self.assertEqual(third["published"], [])
+        self.assertEqual(third["skipped"], ["plan", "alpha", "beta"])
+
     def test_status_panel_loaded_requires_both_ui_and_state_poll(self):
         manifest_obj = coordination.load_manifest(self.manifest)
         server = coordination.serve(manifest_obj, 0)

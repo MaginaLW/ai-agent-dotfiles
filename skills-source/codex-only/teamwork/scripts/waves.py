@@ -312,6 +312,13 @@ def collect_warnings(tasks, waves, board=None, rows=None):
                 f"task {key!r} assigns board reviewer {current['reviewer']!r} while plan.json omits requires_review: true"
             )
 
+    extra_tasks = set(existing) - set(tasks)
+    if extra_tasks:
+        warnings.append(
+            f"board contains task(s) absent from plan.json: {sorted(extra_tasks)}; "
+            "avoid deleting or renaming started tasks mid-run"
+        )
+
     return warnings
 
 

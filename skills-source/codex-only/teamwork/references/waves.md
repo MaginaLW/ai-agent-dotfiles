@@ -43,8 +43,16 @@ Preflight checks unknown/duplicate identifiers, cycles, and unordered writers of
 Declare `files_modified` for every writable task so `waves.py` can detect write overlaps. `waves.py` emits non-blocking `warnings` (deterministically across live and archived manifests) when:
 - two or more unordered tasks both leave `files_modified` empty;
 - with `--manifest`, unordered tasks share the same `owner` concurrently (either both are currently non-released or their assign-to-release lifetimes overlap in `board["events"]`; serial `assign -> release -> assign` to the same actor does not warn);
-- with `--manifest`, `plan.json` `depends_on` edges are missing from board `depends` events; or
-- with `--manifest`, a board task assigns a `reviewer` while `plan.json` omits `requires_review: true`.
+- with `--manifest`, `plan.json` `depends_on` edges are missing from board `depends` events;
+- with `--manifest`, a board task assigns a `reviewer` while `plan.json` omits `requires_review: true`; or
+- with `--manifest`, `board["tasks"]` contains task ID(s) absent from `plan.json` (avoid deleting or renaming started tasks mid-run).
+
+### Mid-run plan discipline
+
+Do **not** mutate, delete, or rename already-`released` tasks in `plan.json`; revise released deliverables via an upstream `v2` resubmission, which triggers automatic downstream `rework`. If an unreleased, not-yet-started task's `files_modified` or `verify` is refined mid-run:
+1. Immediately re-run `python -B scripts/waves.py plan.json --manifest manifest.json` to verify zero conflicts and zero `warnings` (including any board-task-absent-from-plan warning).
+2. If `depends_on` changed, re-run `run.py publish --manifest MANIFEST sync-depends --plan plan.json` from Lead's outbox and record the returned `plan_sha256`.
+3. Note the new `plan_sha256` and reason in the next `release --text` or board message.
 
 For live use, create one swarm run with the same `run` value. Use distinct actors for concurrent unordered tasks (only reuse an actor serially after its earlier task has been `released`). Use normal swarm assignments, with a named independent reviewer for each required review. Mirror the plan’s `depends_on` edges using Lead’s `run.py publish --manifest MANIFEST sync-depends --plan plan.json` (run from Lead's outbox). A recorded edge outside the plan conflicts with the affected task. Every acceptance query uses the plan’s entire dependency set.
 

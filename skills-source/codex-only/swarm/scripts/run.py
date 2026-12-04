@@ -148,7 +148,9 @@ def _unique_json_fields(pairs):
 
 
 def _sync_depends(manifest, state, plan_path):
-    plan = json.loads(plan_path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_unique_json_fields)
+    raw = plan_path.read_bytes()
+    plan_sha256 = hashlib.sha256(raw).hexdigest()
+    plan = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_json_fields)
     if not isinstance(plan, dict):
         raise ValueError("plan must be a JSON object")
     plan_run = coordination._plain_string(plan.get("run"), "run")
@@ -216,7 +218,7 @@ def _sync_depends(manifest, state, plan_path):
             {"type": "depends", "task": task_id, "dependsOn": missing},
         )
         published.append(event)
-    return {"run": manifest.run, "published": published, "skipped": skipped}
+    return {"run": manifest.run, "plan_sha256": plan_sha256, "published": published, "skipped": skipped}
 
 
 def publish(args):
