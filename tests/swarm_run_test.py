@@ -743,7 +743,9 @@ class WorkflowExtensionsCLI(unittest.TestCase):
         self.assertIn(f'--input "up={up_sub["version"]}"', brief_text)
         self.assertIn("submit --task \"down\"", brief_text)
         self.assertIn(str(contracts), brief_text)
-        self.assertIn("AGENTS.md is already in context", brief_text)
+        self.assertIn("AGENTS.md is already in context -- do not re-read it", brief_text)
+        self.assertNotIn("\u2014", brief_text)
+        self.assertTrue(brief_text.isascii())
 
         brief_json = self.cli(
             self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),

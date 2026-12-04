@@ -1208,7 +1208,7 @@ def generate_brief(args):
     receipt_dir = _normalize_abs(args.receipt_dir) if args.receipt_dir else (manifest_abs.parent / "receipts")
     contracts_abs = _normalize_abs(args.contracts) if args.contracts else None
     hygiene = (
-        "AGENTS.md is already in context\u2014do not re-read it; "
+        "AGENTS.md is already in context -- do not re-read it; "
         "do not read swarm SKILL/docs or poll empty member_mailbox.py inbox on native-messaging hosts; "
         "read files in targeted slices, never raw-dump huge files or >32KB command lines."
     )

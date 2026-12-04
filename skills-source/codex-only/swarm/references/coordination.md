@@ -37,7 +37,7 @@ python -B SWARM/scripts/run.py audit --plan plan.json --manifest MANIFEST --root
 
 - Run `waves.py` + `run.py status --compact` whenever a worker submits or finishes.
 - Run `run.py audit` at wave boundaries to detect `blockedOrUnstarted` edits, `undeclared` working-tree modifications, or `swarm-delivery-manifest/v1` receipt drift.
-- Use `run.py brief` to generate compact, self-contained implementer/reviewer briefs with auto-resolved upstream `--input` digests, exact outbox `cwd`, and copy-pasteable `submit --files` commands.
+- Use `run.py brief --ready` to generate compact implementer/reviewer briefs, and **paste each task's `Workdir`, `Submit command`, and `Hygiene` lines verbatim** into the worker prompt (never paraphrase as "use the brief command").
 
 ## Post, deliver, and receive
 
@@ -60,9 +60,9 @@ python -B SWARM/scripts/member_mailbox.py --manifest MANIFEST status A/message/b
 For multi-file deliverables, pack a deterministic `swarm-delivery-manifest/v1` receipt via `run.py pack` or one-shot `publish submit --files` (Lead can verify every file digest at release with `--verify-root REPO_ROOT [--strict-verify]`). Note that `assign` / `assign-wave` do **not** accept `--text`, while `submit`, `approve`, `changes`, and `release` all require `--text` (plus `--artifact` or `--files` on `submit`).
 
 ```text
-# Lead outbox:
-python -B SWARM/scripts/run.py publish --manifest MANIFEST sync-depends --plan plan.json
+# Lead outbox (`assign-wave` already syncs `plan.json` depends internally; use `sync-depends` standalone only without assigning):
 python -B SWARM/scripts/run.py publish --manifest MANIFEST assign-wave --plan plan.json [--wave N] [--actor TASK=A ...] [--reviewer TASK=R ...]
+python -B SWARM/scripts/run.py publish --manifest MANIFEST sync-depends --plan plan.json
 python -B SWARM/scripts/run.py publish --manifest MANIFEST release --task build --id build-release --submission A/submit/build-v2 --artifact FILE --text "Accepted artifact and review" [--verify-root REPO_ROOT] [--strict-verify]
 
 # Worker outbox (one-shot multi-file receipt + submit, or standalone pack + --artifact):
