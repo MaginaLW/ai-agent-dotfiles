@@ -10,7 +10,6 @@
 
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
-. (Join-Path $PSScriptRoot 'hermes-common.ps1')
 
 function Resolve-ConfigBackupRoot {
     param([Parameter(Mandatory)] [string] $RepoRoot, [Parameter(Mandatory)] [string] $BackupRoot)
@@ -79,7 +78,6 @@ function Resolve-ConfigPlatforms {
     $canonical = @{
         codex       = 'Codex'
         antigravity = 'Antigravity'
-        hermes      = 'Hermes'
     }
     $selected = [System.Collections.Generic.List[string]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -89,14 +87,14 @@ function Resolve-ConfigPlatforms {
             if ([string]::IsNullOrEmpty($trimmed)) { continue }
             $key = $trimmed.ToLowerInvariant()
             if (-not $canonical.ContainsKey($key)) {
-                throw "Unsupported config platform '$trimmed'. Expected Codex, Antigravity, or Hermes."
+                throw "Unsupported config platform '$trimmed'. Expected Codex or Antigravity."
             }
             $name = $canonical[$key]
             if ($seen.Add($name)) { $selected.Add($name) }
         }
     }
     if ($selected.Count -eq 0 -and @($Values).Count -gt 0) {
-        throw "Config -Platform requires at least one platform name. Expected Codex, Antigravity, or Hermes."
+        throw "Config -Platform requires at least one platform name. Expected Codex or Antigravity."
     }
     return @($selected)
 }
@@ -170,11 +168,6 @@ $script:ManagedAgentsBlocks = @{
         BlockId = 'antigravity/AGENTS.md'
         Label   = 'Antigravity/AGENTS.md'
     }
-    Hermes = @{
-        Item    = 'SOUL.md'
-        BlockId = 'hermes/SOUL.md'
-        Label   = 'Hermes/SOUL.md'
-    }
 }
 
 function Get-ManagedAgentsBlockSpec {
@@ -186,43 +179,6 @@ function Get-ManagedAgentsBlockSpec {
     $spec = $script:ManagedAgentsBlocks[$Platform]
     if ($spec.Item -cne $Item) { return $null }
     return $spec
-}
-
-function Get-ConfigHermesRootState {
-    param(
-        [Parameter(Mandatory)] [string] $HomeRoot,
-        [AllowNull()] [AllowEmptyString()] [string] $HermesProfile,
-        [switch] $ExplicitProfile
-    )
-
-    $isExplicit = $ExplicitProfile.IsPresent -or (-not [string]::IsNullOrEmpty($HermesProfile))
-    $ctx = Resolve-HermesProfileContext -HomeRoot $HomeRoot -Profile $HermesProfile -ExplicitProfile:$isExplicit
-
-    $reason = $ctx.Reason
-    if ($null -ne $reason) {
-        $reason = switch -Exact ($reason) {
-            'hermes-data-dir-suffix-unsupported' { 'hermes-home-override-unsupported' }
-            'reparse-point-refused'              { 'reparse-point-blocked' }
-            'hermes-active-profile-reparse'      { 'reparse-point-blocked' }
-            'hermes-home-missing'                { 'hermes-not-installed' }
-            'hermes-home-not-directory'          { 'hermes-root-not-directory' }
-            'hermes-non-default-active-profile'  { 'hermes-non-default-profile-unsupported' }
-            default                              { $reason }
-        }
-    }
-
-    return [pscustomobject]@{
-        Path              = $ctx.ProfileRoot
-        DefaultRoot       = $ctx.DefaultRoot
-        RelativeRootLabel = $ctx.RelativeRootLabel
-        Profile           = $ctx.Profile
-        IsDefault         = $ctx.IsDefault
-        ActiveProfile     = $ctx.ActiveProfile
-        AvailableProfiles = @($ctx.AvailableProfiles)
-        Installed         = $ctx.Installed
-        Blocked           = $ctx.Blocked
-        Reason            = $reason
-    }
 }
 
 function Get-JsonObjectMap {

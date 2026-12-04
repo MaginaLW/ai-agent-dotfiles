@@ -266,24 +266,6 @@ button[aria-pressed="true"] {
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
   gap: 12px;
 }
-.hermes-card {
-  grid-column: span 2;
-}
-.hermes-profile-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.hermes-profile-row select {
-  font-size: 12.5px;
-  padding: 4px 8px;
-  min-width: 170px;
-}
-.hermes-card-actions {
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-}
 
 /* Diff & File List */
 .cat-group {
@@ -490,7 +472,6 @@ details > summary {
 @media (max-width: 960px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-2 { grid-template-columns: 1fr; }
-  .hermes-card { grid-column: auto; }
 }
 @media (max-width: 600px) {
   main { padding: 12px 10px 36px; gap: 12px; }

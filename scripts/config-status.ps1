@@ -17,7 +17,7 @@
     Home directory. Defaults to $env:USERPROFILE.
 
 .PARAMETER Platform
-    One or more of Codex, Antigravity, Hermes. Defaults to Codex.
+    One or more of Codex, Antigravity. Defaults to Codex.
 
 .PARAMETER Json
     Emit the results as a JSON array instead of the table.
@@ -27,7 +27,6 @@ param(
     [string] $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
     [string] $HomeRoot = $env:USERPROFILE,
     [string[]] $Platform = @('Codex'),
-    [string] $HermesProfile,
     [switch] $Json
 )
 
@@ -38,10 +37,6 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $Platform = Resolve-ConfigPlatforms -Values $Platform
-$hermesProfileExplicit = $PSBoundParameters.ContainsKey('HermesProfile')
-if ($hermesProfileExplicit) {
-    Assert-HermesProfileSelector -Profile $HermesProfile
-}
 
 function Get-ItemKind {
     param([Parameter(Mandatory)] [string] $Path)
@@ -126,53 +121,10 @@ function Compare-ConfigItem {
 
 $results = [System.Collections.Generic.List[object]]::new()
 foreach ($target in (Get-ConfigTargets -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -ItemKeys 'PushItems', 'PullItems')) {
-    $targetHomeRoot = $target.HomeRoot
-    if ($target.Name -ceq 'Hermes') {
-        $hermesState = Get-ConfigHermesRootState -HomeRoot $HomeRoot -HermesProfile $HermesProfile -ExplicitProfile:$hermesProfileExplicit
-        if ($hermesState.Blocked) {
-            foreach ($item in $target.Items) {
-                $results.Add([pscustomobject] @{
-                        Platform = $target.Name
-                        Item     = $item
-                        Status   = 'blocked'
-                        Detail   = $hermesState.Reason
-                    })
-            }
-            continue
-        }
-        if (-not $hermesState.Installed) {
-            $notInstalledDetail = if ($hermesState.Reason -ceq 'hermes-profile-not-found') { 'hermes-profile-not-found' } else { 'Hermes default home not found' }
-            foreach ($item in $target.Items) {
-                $results.Add([pscustomobject] @{
-                        Platform = $target.Name
-                        Item     = $item
-                        Status   = 'not-installed'
-                        Detail   = $notInstalledDetail
-                    })
-            }
-            continue
-        }
-        $targetHomeRoot = $hermesState.Path
-    }
     foreach ($item in $target.Items) {
-        $homeItemPath = Join-Path $targetHomeRoot $item
-        if ($target.Name -ceq 'Hermes') {
-            try {
-                Assert-PlainPathNoReparse -Path $homeItemPath -AllowMissing
-            }
-            catch {
-                $results.Add([pscustomobject] @{
-                        Platform = $target.Name
-                        Item     = $item
-                        Status   = 'blocked'
-                        Detail   = 'reparse-point-blocked'
-                    })
-                continue
-            }
-        }
         $cmp = Compare-ConfigItem `
             -RepoPath (Join-Path $target.RepoRoot $item) `
-            -HomePath $homeItemPath `
+            -HomePath (Join-Path $target.HomeRoot $item) `
             -Excluded $target.Excluded `
             -Platform $target.Name `
             -Item $item
@@ -198,12 +150,10 @@ if ($results.Count -eq 0) {
 }
 else {
     $colorFor = @{
-        'in-sync'       = 'DarkGray'
-        'differs'       = 'Yellow'
-        'repo-only'     = 'Green'
-        'home-only'     = 'Magenta'
-        'not-installed' = 'DarkGray'
-        'blocked'       = 'Red'
+        'in-sync'   = 'DarkGray'
+        'differs'   = 'Yellow'
+        'repo-only' = 'Green'
+        'home-only' = 'Magenta'
     }
     foreach ($row in $results) {
         $label = '{0,-9} {1,-9} {2}' -f $row.Platform, $row.Status, $row.Item

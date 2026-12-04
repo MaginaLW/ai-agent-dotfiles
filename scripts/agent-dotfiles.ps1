@@ -9,7 +9,7 @@
     through unchanged and are not echoed by the wrapper.
 
 .PARAMETER Command
-    One of: help, doctor, build, scan, sync, config, profile, skills, env, antigravity, hermes, mcp, status, or dashboard.
+    One of: help, doctor, build, scan, sync, config, profile, skills, env, antigravity, mcp, status, or dashboard.
 
 .EXAMPLE
     pwsh -File scripts/agent-dotfiles.ps1 doctor -SkipSecretsScan
@@ -38,35 +38,14 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
 
-function Test-DispatcherHermesProfileName {
-    param(
-        [AllowNull()] [AllowEmptyString()] [string] $Name
-    )
-    if ([string]::IsNullOrEmpty($Name)) { return $false }
-    if ([string]::Equals($Name, 'default', [System.StringComparison]::Ordinal)) { return $true }
-    if ($Name -cnotmatch '\A[a-z0-9][a-z0-9_-]{0,63}\z') { return $false }
-    foreach ($reserved in @('hermes', 'test', 'tmp', 'root', 'sudo')) {
-        if ([string]::Equals($Name, $reserved, [System.StringComparison]::Ordinal)) { return $false }
-    }
-    return $true
-}
-
 function Write-Usage([string] $Group) {
     if ($Group) {
         if ($Group -eq 'status') {
-            Write-Host 'Usage: pwsh -File scripts/agent-dotfiles.ps1 status [-Json] [-RepoRoot <path>] [-HomeRoot <path>] [-StateRoot <path>] [-HermesProfile <profile>]'
-            Write-Host 'status: read-only overview aggregating env list, config status, antigravity status, hermes status, hermes plugins, and mcp status.'
-            Write-Host 'Examples: status; status -Json; status -HermesProfile <name>'
-            Write-Host 'Options: -Json, -RepoRoot <path>, -HomeRoot <path>, -StateRoot <path>, -HermesProfile <profile>.'
+            Write-Host 'Usage: pwsh -File scripts/agent-dotfiles.ps1 status [-Json] [-RepoRoot <path>] [-HomeRoot <path>] [-StateRoot <path>]'
+            Write-Host 'status: read-only overview aggregating env list, config status, antigravity status, and mcp status.'
+            Write-Host 'Examples: status; status -Json'
+            Write-Host 'Options: -Json, -RepoRoot <path>, -HomeRoot <path>, -StateRoot <path>.'
             Write-Host 'The status command is strictly read-only and accepts no -DryRun or -Apply mode.'
-            return
-        }
-        if ($Group -eq 'doctor') {
-            Write-Host 'Usage: pwsh -File scripts/agent-dotfiles.ps1 doctor [-RepoRoot <path>] [-HomeRoot <path>] [-HermesProfile <profile>] [-SkipSecretsScan]'
-            Write-Host 'doctor: read-only repository, live-root, secret-scan, and working-tree health checks.'
-            Write-Host 'Examples: doctor; doctor -SkipSecretsScan; doctor -HermesProfile <name>'
-            Write-Host 'Options: -RepoRoot <path>, -HomeRoot <path>, -HermesProfile <profile>, -SkipSecretsScan.'
-            Write-Host 'The doctor command is strictly read-only and never repairs, builds, or deploys anything.'
             return
         }
         if ($Group -eq 'dashboard') {
@@ -91,16 +70,8 @@ function Write-Usage([string] $Group) {
                 Write-Host 'status: read-only comparison of repository and home configuration.'
                 Write-Host 'pull: repository -> home; Apply backs up overwritten files and preserves local-only settings.'
                 Write-Host 'push: home -> repository capture; this is not git push. Review the captured diff before committing.'
-                Write-Host 'Examples: config status; config status -Platform Hermes -HermesProfile <name>; config pull -DryRun; config push -DryRun'
-                Write-Host 'Options: -Platform Codex|Antigravity|Hermes (default Codex), -HermesProfile <profile>, -RepoRoot <path>, -HomeRoot <path>.'
-            }
-            hermes {
-                Write-Host 'status: read-only inspection of Hermes managed shared skills under %LOCALAPPDATA%/hermes/skills/ai-agent-dotfiles.'
-                Write-Host 'deploy: previews by default; authorized Apply deploys selected shared skills and prunes only previously managed or -Retire skills.'
-                Write-Host 'plugins: read-only inventory and drift check of non-bundled Hermes plugins under %LOCALAPPDATA%/hermes/plugins.'
-                Write-Host 'Examples: hermes status; hermes status -Profile <name>; hermes plugins; hermes deploy -DryRun; hermes deploy -Profile <name> -Apply'
-                Write-Host 'Options: -Profile <profile>, -RepoRoot <path>, -HomeRoot <path>, -JsonPath <file>, -Json; status and deploy also accept -StateRoot <path>; deploy also accepts -Retire <skill>, -SkipSecretScan, and requires -DryRun or -Apply.'
-                Write-Host 'Hermes deploy is separate from sync and env deploy; plugins is strictly read-only and only deploy accepts -DryRun, -Apply, -Retire, or -SkipSecretScan.'
+                Write-Host 'Examples: config status; config pull -DryRun; config push -DryRun'
+                Write-Host 'Options: -Platform Codex|Antigravity (default Codex), -RepoRoot <path>, -HomeRoot <path>.'
             }
             env {
                 Write-Host 'list: read-only environment selections and last recorded Apply environment; it does not verify live contents.'
@@ -121,10 +92,10 @@ function Write-Usage([string] $Group) {
                 Write-Host 'Options: -Type shared|codex-only; -Replace replaces a source skill of the same type with a backup.'
             }
             mcp {
-                Write-Host 'status: read-only inspection of Antigravity, Codex, and Hermes managed MCP projections.'
-                Write-Host 'deploy: previews per-entry projection with -DryRun; authorized -Apply merges Antigravity/Hermes config and runs codex mcp CLI.'
-                Write-Host 'Examples: mcp status; mcp status -HermesProfile <name>; mcp deploy -DryRun; mcp deploy -Platform Codex,Antigravity,Hermes -DryRun'
-                Write-Host 'Options: -Platform Antigravity|Codex|Hermes, -HermesProfile <profile>, -Server <name>, -RepoRoot <path>, -HomeRoot <path>, -BackupRoot <path>, -JsonPath <file>, -Json, -SkipSecretScan.'
+                Write-Host 'status: read-only inspection of Antigravity and Codex managed MCP projections.'
+                Write-Host 'deploy: previews per-entry projection with -DryRun; authorized -Apply merges Antigravity JSON and runs codex mcp CLI.'
+                Write-Host 'Examples: mcp status; mcp deploy -DryRun; mcp deploy -Platform Codex,Antigravity -DryRun'
+                Write-Host 'Options: -Platform Antigravity|Codex, -Server <name>, -RepoRoot <path>, -HomeRoot <path>, -BackupRoot <path>, -JsonPath <file>, -Json, -SkipSecretScan.'
                 Write-Host 'Only deploy accepts -DryRun, -Apply, -BackupRoot, or -SkipSecretScan.'
             }
         }
@@ -132,20 +103,19 @@ function Write-Usage([string] $Group) {
         return
     }
     Write-Host 'Usage: pwsh -File scripts/agent-dotfiles.ps1 <command> [arguments]'
-    Write-Host 'Commands: help, doctor, build, scan, sync, config, profile, skills, env, antigravity, hermes, mcp, status, dashboard'
-    Write-Host 'Status actions: status [-Json] [-HermesProfile <profile>] aggregates env list, config status, antigravity status, hermes status, hermes plugins, and mcp status.'
+    Write-Host 'Commands: help, doctor, build, scan, sync, config, profile, skills, env, antigravity, mcp, status, dashboard'
+    Write-Host 'Status actions: status [-Json] aggregates env list, config status, antigravity status, and mcp status.'
     Write-Host 'Dashboard actions: dashboard [-Port <port>] [-NoBrowser] [-Check] [-Offline] launches the local Chinese web monitoring console.'
     Write-Host 'Antigravity actions: build, status, deploy -DryRun|-Apply; separate from sync and env deploy.'
-    Write-Host 'Hermes actions: status, deploy -DryRun|-Apply, plugins (read-only); separate from sync and env deploy.'
     Write-Host 'MCP actions: status, deploy -DryRun|-Apply; separate from sync and requires -DryRun or -Apply.'
     Write-Host 'Sync runs deploy.ps1 (skills plus config) and requires exactly one explicit mode: -DryRun or -Apply.'
     Write-Host 'Run sync in dry-run mode first: scripts/agent-dotfiles.ps1 sync -DryRun'
     Write-Host 'Config actions: status, pull, push. Profile actions: status, build, apply.'
     Write-Host 'Skills actions: promote -Path <dir> -Name <name> -Type <type> [-Replace] -DryRun|-Apply.'
     Write-Host 'Env actions: list [-RepoRoot <path>] [-StateRoot <path>] [-JsonPath <file>], deploy <name> -DryRun|-Apply.'
-    Write-Host 'sync, env deploy, antigravity deploy, hermes deploy, mcp deploy, config pull/push, profile apply, and skills promote require exactly one explicit mode: -DryRun or -Apply.'
+    Write-Host 'sync, env deploy, antigravity deploy, mcp deploy, config pull/push, profile apply, and skills promote require exactly one explicit mode: -DryRun or -Apply.'
     Write-Host 'build generates output; env list -JsonPath writes a report without a mode.'
-    Write-Host 'Group help: help config (or config help); also status, doctor, dashboard, env, profile, skills, antigravity, hermes and mcp.'
+    Write-Host 'Group help: help config (or config help); also status, dashboard, env, profile, skills, antigravity and mcp.'
 }
 
 function ConvertTo-ExplicitModeArguments([object[]] $Arguments, [string] $Label) {
@@ -373,7 +343,6 @@ function Invoke-UnifiedStatus {
     $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
     $homeRoot = [Environment]::GetFolderPath('UserProfile')
     $stateRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ai-agent-dotfiles.deploy'
-    $hermesProfile = $null
     $seenParameters = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
     for ($i = 0; $i -lt $Arguments.Count; $i++) {
@@ -390,32 +359,20 @@ function Invoke-UnifiedStatus {
             $isJson = $true
             continue
         }
-        if ($arg -in @('-RepoRoot', '-HomeRoot', '-StateRoot', '-HermesProfile')) {
+        if ($arg -in @('-RepoRoot', '-HomeRoot', '-StateRoot')) {
             if (-not $seenParameters.Add($arg)) {
                 Write-Error "Duplicate status argument: $arg" -ErrorAction Continue
                 exit 1
             }
             if ($i + 1 -ge $Arguments.Count -or [string]::IsNullOrWhiteSpace([string] $Arguments[$i + 1]) -or ([string] $Arguments[$i + 1]).StartsWith('-')) {
-                if ($arg -ieq '-HermesProfile') {
-                    Write-Error 'Missing value for -HermesProfile.' -ErrorAction Continue
-                }
-                else {
-                    Write-Error "Missing path value for $arg." -ErrorAction Continue
-                }
+                Write-Error "Missing path value for $arg." -ErrorAction Continue
                 exit 1
             }
             $val = [string] $Arguments[++$i]
             switch ($arg.ToLowerInvariant()) {
-                '-reporoot'      { $repoRoot = $val }
-                '-homeroot'      { $homeRoot = $val }
-                '-stateroot'     { $stateRoot = $val }
-                '-hermesprofile' {
-                    if (-not (Test-DispatcherHermesProfileName -Name $val)) {
-                        Write-Error "hermes-profile-name-invalid: invalid Hermes profile name '$val'." -ErrorAction Continue
-                        exit 1
-                    }
-                    $hermesProfile = $val
-                }
+                '-reporoot'  { $repoRoot = $val }
+                '-homeroot'  { $homeRoot = $val }
+                '-stateroot' { $stateRoot = $val }
             }
             continue
         }
@@ -469,10 +426,9 @@ function Invoke-UnifiedStatus {
     $childSpecs = [System.Collections.Generic.List[object]]::new()
 
     $configStatusScript = Join-Path $PSScriptRoot 'config-status.ps1'
-    $configArgs = @('-Platform', 'Codex,Antigravity,Hermes', '-Json')
+    $configArgs = @('-Platform', 'Codex,Antigravity', '-Json')
     if ($repoRoot) { $configArgs += @('-RepoRoot', $repoRoot) }
     if ($seenParameters.Contains('-HomeRoot')) { $configArgs += @('-HomeRoot', $homeRoot) }
-    if ($seenParameters.Contains('-HermesProfile')) { $configArgs += @('-HermesProfile', $hermesProfile) }
     $childSpecs.Add([pscustomobject]@{ Key = 'Config'; ScriptPath = $configStatusScript; Arguments = $configArgs })
 
     $agScript = Join-Path $PSScriptRoot 'antigravity-plugins.ps1'
@@ -486,26 +442,10 @@ function Invoke-UnifiedStatus {
     }
     $childSpecs.Add([pscustomobject]@{ Key = 'Antigravity'; ScriptPath = $agScript; Arguments = $agArgs })
 
-    $hermesScript = Join-Path $PSScriptRoot 'hermes-skills.ps1'
-    $hermesArgs = @('-Action', 'Status', '-Json')
-    if ($repoRoot) { $hermesArgs += @('-RepoRoot', $repoRoot) }
-    if ($seenParameters.Contains('-HomeRoot')) { $hermesArgs += @('-HomeRoot', $homeRoot) }
-    if ($seenParameters.Contains('-StateRoot')) { $hermesArgs += @('-StateRoot', (Join-Path $stateRoot 'hermes')) }
-    if ($seenParameters.Contains('-HermesProfile')) { $hermesArgs += @('-Profile', $hermesProfile) }
-    $childSpecs.Add([pscustomobject]@{ Key = 'Hermes'; ScriptPath = $hermesScript; Arguments = $hermesArgs })
-
-    $hermesPluginsScript = Join-Path $PSScriptRoot 'hermes-plugins.ps1'
-    $hermesPluginsArgs = @('-Action', 'Status', '-Json')
-    if ($repoRoot) { $hermesPluginsArgs += @('-RepoRoot', $repoRoot) }
-    if ($seenParameters.Contains('-HomeRoot')) { $hermesPluginsArgs += @('-HomeRoot', $homeRoot) }
-    if ($seenParameters.Contains('-HermesProfile')) { $hermesPluginsArgs += @('-Profile', $hermesProfile) }
-    $childSpecs.Add([pscustomobject]@{ Key = 'HermesPlugins'; ScriptPath = $hermesPluginsScript; Arguments = $hermesPluginsArgs })
-
     $mcpScript = Join-Path $PSScriptRoot 'mcp-sync.ps1'
     $mcpArgs = @('-Action', 'Status', '-Json')
     if ($repoRoot) { $mcpArgs += @('-RepoRoot', $repoRoot) }
     if ($seenParameters.Contains('-HomeRoot')) { $mcpArgs += @('-HomeRoot', $homeRoot) }
-    if ($seenParameters.Contains('-HermesProfile')) { $mcpArgs += @('-HermesProfile', $hermesProfile) }
     $childSpecs.Add([pscustomobject]@{ Key = 'Mcp'; ScriptPath = $mcpScript; Arguments = $mcpArgs })
 
     if ($skillsPreState -eq 'eligible') {
@@ -578,50 +518,6 @@ function Invoke-UnifiedStatus {
     else {
         $rawErr = (@($mcpRes.StdOut, $mcpRes.StdErr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
         $mcpJson = [ordered]@{ Error = "mcp-sync.ps1 failed (exit $($mcpRes.ExitCode))"; Raw = $rawErr }
-    }
-
-    # 4b. Hermes Skills status
-    $hermesRes = $childResults['Hermes']
-    $hermesJson = $null
-    if (-not $hermesRes.Exists) {
-        $hermesJson = [ordered]@{ Error = "hermes-skills.ps1 not found at $hermesScript" }
-    }
-    elseif ($hermesRes.TimedOut) {
-        $hermesJson = [ordered]@{ Error = 'hermes-skills.ps1 timed out' }
-    }
-    elseif ($hermesRes.ExitCode -eq 0) {
-        $hermesJson = Convert-ChildJson $hermesRes.StdOut
-        $hermesErrProp = Get-SafeProperty $hermesJson 'Error'
-        $hermesStateProp = Get-SafeProperty $hermesJson 'State'
-        if ($null -eq $hermesErrProp -and ($hermesStateProp -notin @('checked', 'not-installed', 'blocked'))) {
-            $hermesJson = [ordered]@{ Error = 'Expected a Hermes skills status report.' }
-        }
-    }
-    else {
-        $rawErr = (@($hermesRes.StdOut, $hermesRes.StdErr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
-        $hermesJson = [ordered]@{ Error = "hermes-skills.ps1 failed (exit $($hermesRes.ExitCode))"; Raw = $rawErr }
-    }
-
-    # 4c. Hermes Plugins status
-    $hermesPluginsRes = $childResults['HermesPlugins']
-    $hermesPluginsJson = $null
-    if (-not $hermesPluginsRes.Exists) {
-        $hermesPluginsJson = [ordered]@{ Error = "hermes-plugins.ps1 not found at $hermesPluginsScript" }
-    }
-    elseif ($hermesPluginsRes.TimedOut) {
-        $hermesPluginsJson = [ordered]@{ Error = 'hermes-plugins.ps1 timed out' }
-    }
-    elseif ($hermesPluginsRes.ExitCode -eq 0) {
-        $hermesPluginsJson = Convert-ChildJson $hermesPluginsRes.StdOut
-        $hpErrProp = Get-SafeProperty $hermesPluginsJson 'Error'
-        $hpStateProp = Get-SafeProperty $hermesPluginsJson 'State'
-        if ($null -eq $hpErrProp -and ($hpStateProp -notin @('checked', 'not-installed', 'blocked'))) {
-            $hermesPluginsJson = [ordered]@{ Error = 'Expected a Hermes plugins status report.' }
-        }
-    }
-    else {
-        $rawErr = (@($hermesPluginsRes.StdOut, $hermesPluginsRes.StdErr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
-        $hermesPluginsJson = [ordered]@{ Error = "hermes-plugins.ps1 failed (exit $($hermesPluginsRes.ExitCode))"; Raw = $rawErr }
     }
 
     # 5. Codex Live Skills status
@@ -714,12 +610,10 @@ function Invoke-UnifiedStatus {
 
     # Summary calculations
     $configSummary = [ordered]@{
-        'in-sync'       = 0
-        'differs'       = 0
-        'repo-only'     = 0
-        'home-only'     = 0
-        'not-installed' = 0
-        'blocked'       = 0
+        'in-sync'   = 0
+        'differs'   = 0
+        'repo-only' = 0
+        'home-only' = 0
     }
     if ($configJson -is [array]) {
         foreach ($item in $configJson) {
@@ -744,18 +638,17 @@ function Invoke-UnifiedStatus {
     elseif ($null -ne $agErrorVal) { $agAction = 'error' }
 
     $mcpSummary = [ordered]@{
-        'add'           = 0
-        'update'        = 0
-        'unchanged'     = 0
-        'blocked'       = 0
-        'not-installed' = 0
+        'add'       = 0
+        'update'    = 0
+        'unchanged' = 0
+        'blocked'   = 0
     }
     $mcpSummaryObj = Get-SafeProperty $mcpJson 'Summary'
     $mcpItems      = Get-SafeProperty $mcpJson 'Items'
     $mcpErrorVal   = Get-SafeProperty $mcpJson 'Error'
 
     if ($null -ne $mcpSummaryObj) {
-        foreach ($k in @('add', 'update', 'unchanged', 'blocked', 'not-installed')) {
+        foreach ($k in @('add', 'update', 'unchanged', 'blocked')) {
             $val = Get-SafeProperty $mcpSummaryObj $k
             if ($null -ne $val) {
                 $mcpSummary[$k] = [int] $val
@@ -771,64 +664,17 @@ function Invoke-UnifiedStatus {
         }
     }
 
-    $hermesErrorVal = Get-SafeProperty $hermesJson 'Error'
-    $hermesStateVal = Get-SafeProperty $hermesJson 'State'
-    $hermesReasonVal = Get-SafeProperty $hermesJson 'Reason'
-    $hermesSummaryObj = Get-SafeProperty $hermesJson 'Summary'
-    $hermesCounts = $null
-    if ($null -ne $hermesErrorVal) {
-        $hermesSummaryValue = 'error'
-    }
-    elseif ([string]$hermesStateVal -ceq 'checked') {
-        $hermesCounts = [ordered]@{
-            install   = [int]((Get-SafeProperty $hermesSummaryObj 'install') ?? 0)
-            update    = [int]((Get-SafeProperty $hermesSummaryObj 'update') ?? 0)
-            unchanged = [int]((Get-SafeProperty $hermesSummaryObj 'unchanged') ?? 0)
-            prune     = [int]((Get-SafeProperty $hermesSummaryObj 'prune') ?? 0)
-            unknown   = [int]((Get-SafeProperty $hermesSummaryObj 'unknown') ?? 0)
-            blocked   = [int]((Get-SafeProperty $hermesSummaryObj 'blocked') ?? 0)
-        }
-        $hermesSummaryValue = $hermesCounts
-    }
-    else {
-        $hermesSummaryValue = [string]$hermesStateVal
-    }
-
-    $hermesPluginsErrorVal = Get-SafeProperty $hermesPluginsJson 'Error'
-    $hermesPluginsStateVal = Get-SafeProperty $hermesPluginsJson 'State'
-    $hermesPluginsReasonVal = Get-SafeProperty $hermesPluginsJson 'Reason'
-    $hermesPluginsSummaryObj = Get-SafeProperty $hermesPluginsJson 'Summary'
-    $hermesPluginsCounts = $null
-    if ($null -ne $hermesPluginsErrorVal) {
-        $hermesPluginsSummaryValue = 'error'
-    }
-    elseif ([string]$hermesPluginsStateVal -ceq 'checked') {
-        $hermesPluginsCounts = [ordered]@{
-            unchanged = [int]((Get-SafeProperty $hermesPluginsSummaryObj 'unchanged') ?? 0)
-            missing   = [int]((Get-SafeProperty $hermesPluginsSummaryObj 'missing') ?? 0)
-            different = [int]((Get-SafeProperty $hermesPluginsSummaryObj 'different') ?? 0)
-            blocked   = [int]((Get-SafeProperty $hermesPluginsSummaryObj 'blocked') ?? 0)
-            untracked = [int]((Get-SafeProperty $hermesPluginsSummaryObj 'untracked') ?? 0)
-        }
-        $hermesPluginsSummaryValue = $hermesPluginsCounts
-    }
-    else {
-        $hermesPluginsSummaryValue = [string]$hermesPluginsStateVal
-    }
-
     $configError = Get-SafeProperty $configJson 'Error'
     if ($configError) { $configSummary = $null }
     if ($mcpErrorVal) { $mcpSummary = $null }
     $skillsHasError = ($skillsReport.State -ceq 'error')
-    $exitCode = [int][bool]($envReport.Failed -or $configError -or $agErrorVal -or $mcpErrorVal -or $hermesErrorVal -or $hermesPluginsErrorVal -or $skillsHasError)
+    $exitCode = [int][bool]($envReport.Failed -or $configError -or $agErrorVal -or $mcpErrorVal -or $skillsHasError)
     $summary = [ordered]@{
-        Environment   = $envReport.Recorded
-        Skills        = $skillsSummaryValue
-        Config        = $configSummary
-        Antigravity   = $agAction
-        Hermes        = $hermesSummaryValue
-        HermesPlugins = $hermesPluginsSummaryValue
-        Mcp           = $mcpSummary
+        Environment = $envReport.Recorded
+        Skills      = $skillsSummaryValue
+        Config      = $configSummary
+        Antigravity = $agAction
+        Mcp         = $mcpSummary
     }
 
     $aggregatedReport = [ordered]@{
@@ -842,8 +688,6 @@ function Invoke-UnifiedStatus {
         Skills        = $skillsReport
         Config        = $configJson
         Antigravity   = $agJson
-        Hermes        = $hermesJson
-        HermesPlugins = $hermesPluginsJson
         Mcp           = $mcpJson
         Summary       = $summary
     }
@@ -898,15 +742,13 @@ function Invoke-UnifiedStatus {
             $itemItem = Get-SafeProperty $item 'Item'
             $itemDetail = Get-SafeProperty $item 'Detail'
             $color = switch ($itemStatus) {
-                'in-sync'       { 'Green' }
-                'differs'       { 'Yellow' }
-                'blocked'       { 'Red' }
-                'not-installed' { 'DarkGray' }
-                default         { 'Cyan' }
+                'in-sync' { 'Green' }
+                'differs' { 'Yellow' }
+                default   { 'Cyan' }
             }
-            Write-Host ("  {0,-12} {1,-13} {2} ({3})" -f $itemPlatform, $itemStatus, $itemItem, $itemDetail) -ForegroundColor $color
+            Write-Host ("  {0,-12} {1,-9} {2} ({3})" -f $itemPlatform, $itemStatus, $itemItem, $itemDetail) -ForegroundColor $color
         }
-        Write-Host ("  Summary: in-sync={0}  differs={1}  repo-only={2}  home-only={3}  not-installed={4}  blocked={5}" -f $configSummary['in-sync'], $configSummary['differs'], $configSummary['repo-only'], $configSummary['home-only'], $configSummary['not-installed'], $configSummary['blocked'])
+        Write-Host ("  Summary: in-sync={0}  differs={1}  repo-only={2}  home-only={3}" -f $configSummary['in-sync'], $configSummary['differs'], $configSummary['repo-only'], $configSummary['home-only'])
     }
     elseif ($null -ne $configError) {
         Write-Host ("  Error querying config status: {0}" -f $configError) -ForegroundColor Red
@@ -953,65 +795,16 @@ function Invoke-UnifiedStatus {
             $mcpServer = Get-SafeProperty $item 'Server'
             $mcpAction = Get-SafeProperty $item 'Action'
             $mcpReason = Get-SafeProperty $item 'Reason'
-            $mcpColor = switch ($mcpAction) {
-                'unchanged'     { 'Green' }
-                'blocked'       { 'Red' }
-                'not-installed' { 'DarkGray' }
-                default         { 'Yellow' }
-            }
-            Write-Host ("  [{0,-11}] {1,-16} {2,-13} ({3})" -f $mcpPlatform, $mcpServer, $mcpAction, $mcpReason) -ForegroundColor $mcpColor
+            $mcpColor = if ($mcpAction -eq 'unchanged') { 'Green' } elseif ($mcpAction -eq 'blocked') { 'Red' } else { 'Yellow' }
+            Write-Host ("  [{0,-11}] {1,-16} {2,-9} ({3})" -f $mcpPlatform, $mcpServer, $mcpAction, $mcpReason) -ForegroundColor $mcpColor
         }
-        Write-Host ("  Summary: add={0}  update={1}  unchanged={2}  blocked={3}  not-installed={4}" -f $mcpSummary['add'], $mcpSummary['update'], $mcpSummary['unchanged'], $mcpSummary['blocked'], $mcpSummary['not-installed'])
+        Write-Host ("  Summary: add={0}  update={1}  unchanged={2}  blocked={3}" -f $mcpSummary['add'], $mcpSummary['update'], $mcpSummary['unchanged'], $mcpSummary['blocked'])
     }
     elseif ($null -ne $mcpErrorVal) {
         Write-Host ("  Error querying MCP projections: {0}" -f $mcpErrorVal) -ForegroundColor Red
     }
     else {
         Write-Host '  No managed MCP projections found.'
-    }
-    Write-Host ''
-
-    Write-Host '[Hermes Skills]' -ForegroundColor Cyan
-    if ($null -ne $hermesErrorVal) {
-        Write-Host ("  Error checking Hermes skills: {0}" -f $hermesErrorVal) -ForegroundColor Red
-    }
-    elseif ([string]$hermesStateVal -ceq 'checked') {
-        $hsColor = if ($hermesCounts.blocked -gt 0) { 'Red' } elseif ($hermesCounts.install -gt 0 -or $hermesCounts.update -gt 0 -or $hermesCounts.prune -gt 0) { 'Yellow' } else { 'Green' }
-        $hermesProfileLabel = Get-SafeProperty $hermesJson 'Profile'
-        $hermesProfileSuffix = if ($hermesProfileLabel) { "  profile=$hermesProfileLabel" } else { '' }
-        Write-Host ("  Category: {0}{1}  live={2}" -f (Get-SafeProperty $hermesJson 'Category'), $hermesProfileSuffix, (Get-SafeProperty $hermesJson 'LiveRoot'))
-        Write-Host ("  Summary: install={0}  update={1}  unchanged={2}  prune={3}  unknown={4}  blocked={5}" -f $hermesCounts.install, $hermesCounts.update, $hermesCounts.unchanged, $hermesCounts.prune, $hermesCounts.unknown, $hermesCounts.blocked) -ForegroundColor $hsColor
-    }
-    elseif ([string]$hermesStateVal -ceq 'not-installed') {
-        Write-Host ("  State: not-installed ({0})" -f $hermesReasonVal) -ForegroundColor DarkGray
-    }
-    elseif ([string]$hermesStateVal -ceq 'blocked') {
-        Write-Host ("  State: blocked ({0})" -f $hermesReasonVal) -ForegroundColor Red
-    }
-    else {
-        Write-Host '  Hermes skills status unavailable.' -ForegroundColor Yellow
-    }
-    Write-Host ''
-
-    Write-Host '[Hermes Plugins]' -ForegroundColor Cyan
-    if ($null -ne $hermesPluginsErrorVal) {
-        Write-Host ("  Error checking Hermes plugins: {0}" -f $hermesPluginsErrorVal) -ForegroundColor Red
-    }
-    elseif ([string]$hermesPluginsStateVal -ceq 'checked') {
-        $hpColor = if ($hermesPluginsCounts.blocked -gt 0) { 'Red' } elseif ($hermesPluginsCounts.missing -gt 0 -or $hermesPluginsCounts.different -gt 0) { 'Yellow' } else { 'Green' }
-        $hpProfileLabel = Get-SafeProperty $hermesPluginsJson 'Profile'
-        $hpProfileSuffix = if ($hpProfileLabel) { "  profile=$hpProfileLabel" } else { '' }
-        Write-Host ("  Root: {0}{1}" -f (Get-SafeProperty $hermesPluginsJson 'PluginsRoot'), $hpProfileSuffix)
-        Write-Host ("  Summary: unchanged={0}  missing={1}  different={2}  blocked={3}  untracked={4}" -f $hermesPluginsCounts.unchanged, $hermesPluginsCounts.missing, $hermesPluginsCounts.different, $hermesPluginsCounts.blocked, $hermesPluginsCounts.untracked) -ForegroundColor $hpColor
-    }
-    elseif ([string]$hermesPluginsStateVal -ceq 'not-installed') {
-        Write-Host ("  State: not-installed ({0})" -f $hermesPluginsReasonVal) -ForegroundColor DarkGray
-    }
-    elseif ([string]$hermesPluginsStateVal -ceq 'blocked') {
-        Write-Host ("  State: blocked ({0})" -f $hermesPluginsReasonVal) -ForegroundColor Red
-    }
-    else {
-        Write-Host '  Hermes plugins status unavailable.' -ForegroundColor Yellow
     }
     exit $exitCode
 }
@@ -1050,65 +843,29 @@ function ConvertTo-RouteArguments {
             DuplicateModeError = 'The antigravity deploy command accepts only one mode: -DryRun or -Apply.'
             MissingModeError   = 'The antigravity deploy command requires an explicit -DryRun or -Apply mode. Run -DryRun first.'
         }
-        hermes = @{
-            IncludeActionArg   = $true
-            ActionValues       = @{ status = 'Status'; deploy = 'Deploy'; plugins = 'Status' }
-            PassThroughUnknown = $false
-            ModeAction         = 'deploy'
-            ValueParams        = @{
-                '-RepoRoot'  = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-StateRoot', '-JsonPath', '-Profile', '-Retire'); DuplicateError = 'Duplicate Hermes path parameter: {0}.'; MissingValueError = 'Hermes parameter {0} requires a value.' }
-                '-HomeRoot'  = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-StateRoot', '-JsonPath', '-Profile', '-Retire'); DuplicateError = 'Duplicate Hermes path parameter: {0}.'; MissingValueError = 'Hermes parameter {0} requires a value.' }
-                '-StateRoot' = @{ AllowedActions = @('status', 'deploy'); DisallowedError = "The hermes $GroupAction command accepts no -StateRoot parameter."; DisallowedValues = @('-RepoRoot', '-HomeRoot', '-StateRoot', '-JsonPath', '-Profile', '-Retire'); DuplicateError = 'Duplicate Hermes path parameter: {0}.'; MissingValueError = 'Hermes parameter {0} requires a value.' }
-                '-JsonPath'  = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-StateRoot', '-JsonPath', '-Profile', '-Retire'); DuplicateError = 'Duplicate Hermes path parameter: {0}.'; MissingValueError = 'Hermes parameter {0} requires a value.' }
-                '-Profile'   = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-StateRoot', '-JsonPath', '-Profile', '-Retire', '-DryRun', '-Apply', '-Json', '-SkipSecretScan'); DuplicateError = 'Duplicate Hermes parameter: {0}.'; MissingValueError = 'Hermes parameter {0} requires a value.'; Validator = { param($v) Test-DispatcherHermesProfileName -Name $v }; ValidatorError = "hermes-profile-name-invalid: invalid Hermes profile name '{0}'." }
-            }
-            MultiParams        = @{
-                '-Retire' = @{
-                    AllowedActions    = @('deploy')
-                    DisallowedError   = "The hermes $GroupAction command accepts no -Retire parameter."
-                    DisallowedValues  = @('-RepoRoot', '-HomeRoot', '-StateRoot', '-JsonPath', '-Profile', '-Retire', '-DryRun', '-Apply', '-Json', '-SkipSecretScan')
-                    MissingValueError = 'Hermes -Retire requires a skill name.'
-                    EmptyTokensError  = 'Hermes -Retire requires at least one skill name.'
-                    SplitComma        = $true
-                    Pattern           = '^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$'
-                    PatternError      = 'Hermes -Retire value must be a valid skill name.'
-                    Dedupe            = $true
-                    CaseSensitive     = $false
-                }
-            }
-            SwitchParams       = @{
-                '-Json'           = @{ DuplicateError = 'Duplicate Hermes -Json switch.' }
-                '-SkipSecretScan' = @{ AllowedActions = @('deploy'); DisallowedError = "The hermes $GroupAction command accepts no -SkipSecretScan parameter."; DuplicateError = 'Duplicate Hermes -SkipSecretScan switch.' }
-            }
-            UnsupportedError   = 'Unsupported hermes argument. Use exact -RepoRoot, -HomeRoot, -StateRoot, -JsonPath, -Profile, -Retire, -Json, -SkipSecretScan, -DryRun or -Apply names.'
-            ModeDisallowedErr  = "The hermes $GroupAction command accepts no -DryRun or -Apply mode."
-            DuplicateModeError = 'The hermes deploy command accepts only one mode: -DryRun or -Apply.'
-            MissingModeError   = 'The hermes deploy command requires an explicit -DryRun or -Apply mode. Run -DryRun first.'
-        }
         mcp = @{
             IncludeActionArg   = $true
             PassThroughUnknown = $false
             ModeAction         = 'deploy'
             ValueParams        = @{
-                '-RepoRoot'      = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-HermesProfile', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
-                '-HomeRoot'      = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-HermesProfile', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
-                '-BackupRoot'    = @{ AllowedActions = @('deploy'); DisallowedError = "The mcp $GroupAction command accepts no -BackupRoot parameter."; DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-HermesProfile', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
-                '-JsonPath'      = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-HermesProfile', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
-                '-HermesProfile' = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-HermesProfile', '-Server', '-DryRun', '-Apply', '-Json', '-SkipSecretScan'); DuplicateError = 'Duplicate MCP parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.'; Validator = { param($v) Test-DispatcherHermesProfileName -Name $v }; ValidatorError = "hermes-profile-name-invalid: invalid Hermes profile name '{0}'." }
+                '-RepoRoot'   = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
+                '-HomeRoot'   = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
+                '-BackupRoot' = @{ AllowedActions = @('deploy'); DisallowedError = "The mcp $GroupAction command accepts no -BackupRoot parameter."; DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
+                '-JsonPath'   = @{ DisallowedValues = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-Server'); DuplicateError = 'Duplicate MCP path parameter: {0}.'; MissingValueError = 'MCP parameter {0} requires a value.' }
             }
             MultiParams        = @{
                 '-Platform' = @{
-                    DisallowedValues  = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-HermesProfile', '-Server', '-DryRun', '-Apply', '-Json', '-SkipSecretScan')
+                    DisallowedValues  = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-Server', '-DryRun', '-Apply', '-Json', '-SkipSecretScan')
                     MissingValueError = 'MCP -Platform requires a value.'
                     EmptyTokensError  = 'MCP -Platform requires at least one platform name.'
                     SplitComma        = $true
-                    AllowedValues     = @('Antigravity', 'Codex', 'Hermes')
-                    AllowedError      = "Unsupported MCP platform '{0}'. Expected Antigravity, Codex, or Hermes."
+                    AllowedValues     = @('Antigravity', 'Codex')
+                    AllowedError      = "Unsupported MCP platform '{0}'. Expected Antigravity or Codex."
                     Dedupe            = $true
                     CaseSensitive     = $false
                 }
                 '-Server'   = @{
-                    DisallowedValues  = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-HermesProfile', '-Server', '-DryRun', '-Apply', '-Json', '-SkipSecretScan')
+                    DisallowedValues  = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-JsonPath', '-Platform', '-Server', '-DryRun', '-Apply', '-Json', '-SkipSecretScan')
                     MissingValueError = 'MCP -Server requires a value.'
                     EmptyTokensError  = 'MCP -Server requires at least one server name.'
                     SplitComma        = $true
@@ -1122,7 +879,7 @@ function ConvertTo-RouteArguments {
                 '-Json'           = @{ DuplicateError = 'Duplicate MCP -Json switch.' }
                 '-SkipSecretScan' = @{ AllowedActions = @('deploy'); DisallowedError = "The mcp $GroupAction command accepts no -SkipSecretScan parameter."; DuplicateError = 'Duplicate MCP -SkipSecretScan switch.' }
             }
-            UnsupportedError   = 'Unsupported mcp argument. Use exact -RepoRoot, -HomeRoot, -BackupRoot, -JsonPath, -Platform, -HermesProfile, -Server, -Json, -SkipSecretScan, -DryRun or -Apply names.'
+            UnsupportedError   = 'Unsupported mcp argument. Use exact -RepoRoot, -HomeRoot, -BackupRoot, -JsonPath, -Platform, -Server, -Json, -SkipSecretScan, -DryRun or -Apply names.'
             ModeDisallowedErr  = "The mcp $GroupAction command accepts no -DryRun or -Apply mode."
             DuplicateModeError = 'The mcp deploy command accepts only one mode: -DryRun or -Apply.'
             MissingModeError   = 'The mcp deploy command requires an explicit -DryRun or -Apply mode. Run -DryRun first.'
@@ -1131,23 +888,14 @@ function ConvertTo-RouteArguments {
             IncludeActionArg   = $false
             PassThroughUnknown = $true
             ModeAction         = $null
-            ValueParams        = @{
-                '-HermesProfile' = @{
-                    AllowColonSyntax  = $true
-                    DisallowedValues  = @('-RepoRoot', '-HomeRoot', '-BackupRoot', '-Platform', '-HermesProfile', '-DryRun', '-Apply', '-Json', '-SkipSecretScan', '-SkipPathScan')
-                    DuplicateError    = 'Duplicate config parameter: {0}.'
-                    MissingValueError = 'Config parameter {0} requires a value.'
-                    Validator         = { param($v) Test-DispatcherHermesProfileName -Name $v }
-                    ValidatorError    = "hermes-profile-name-invalid: invalid Hermes profile name '{0}'."
-                }
-            }
+            ValueParams        = @{}
             MultiParams        = @{
                 '-Platform' = @{
                     CaseInsensitive       = $true
                     AllowColonSyntax      = $true
                     RejectLeadingDashVal  = $true
-                    MissingValueError     = 'Config -Platform requires at least one platform name. Expected Codex, Antigravity, or Hermes.'
-                    EmptyTokensError      = 'Config -Platform requires at least one platform name. Expected Codex, Antigravity, or Hermes.'
+                    MissingValueError     = 'Config -Platform requires at least one platform name. Expected Codex or Antigravity.'
+                    EmptyTokensError      = 'Config -Platform requires at least one platform name. Expected Codex or Antigravity.'
                     SplitComma            = $false
                     Dedupe                = $false
                 }
@@ -1159,9 +907,8 @@ function ConvertTo-RouteArguments {
     $spec = $routeSpecs[$CommandName]
     $outArgs = [System.Collections.Generic.List[object]]::new()
     if ($spec.IncludeActionArg) {
-        $actionVal = if ($spec.ContainsKey('ActionValues') -and $spec.ActionValues.ContainsKey($GroupAction)) { $spec.ActionValues[$GroupAction] } else { $GroupAction }
         $outArgs.Add('-Action')
-        $outArgs.Add($actionVal)
+        $outArgs.Add($GroupAction)
     }
 
     $seenParams = @{}
@@ -1173,53 +920,22 @@ function ConvertTo-RouteArguments {
         $rawItem = $Arguments[$i]
         $argument = [string] $rawItem
 
-        $matchedValKey = $null
-        $valColonValue = $null
-        foreach ($vk in $spec.ValueParams.Keys) {
-            $vpCandidate = $spec.ValueParams[$vk]
-            if ($argument -ieq $vk) {
-                $matchedValKey = $vk
-                break
-            }
-            if ($vpCandidate['AllowColonSyntax'] -and ($argument -ilike ($vk + ':*'))) {
-                $matchedValKey = $vk
-                $valColonValue = $argument.Substring($vk.Length + 1)
-                break
-            }
-        }
-        if ($null -ne $matchedValKey) {
-            $vp = $spec.ValueParams[$matchedValKey]
+        if ($spec.ValueParams.ContainsKey($argument)) {
+            $vp = $spec.ValueParams[$argument]
             if ($vp.ContainsKey('AllowedActions') -and ($GroupAction -notin $vp.AllowedActions)) {
                 Write-Error $vp.DisallowedError -ErrorAction Continue
                 exit 1
             }
-            if ($seenParams.ContainsKey($matchedValKey)) {
-                Write-Error ([string]::Format($vp.DuplicateError, $matchedValKey)) -ErrorAction Continue
+            if ($seenParams.ContainsKey($argument)) {
+                Write-Error ([string]::Format($vp.DuplicateError, $argument)) -ErrorAction Continue
                 exit 1
             }
-            $valText = $null
-            if ($null -ne $valColonValue) {
-                if ([string]::IsNullOrWhiteSpace($valColonValue) -or ($vp.ContainsKey('DisallowedValues') -and ($valColonValue -in $vp.DisallowedValues))) {
-                    Write-Error ([string]::Format($vp.MissingValueError, $matchedValKey)) -ErrorAction Continue
-                    exit 1
-                }
-                $valText = $valColonValue
-            }
-            else {
-                $hasNext = ($i + 1 -lt $Arguments.Count)
-                $nextVal = if ($hasNext) { [string]$Arguments[$i + 1] } else { '' }
-                if ((-not $hasNext) -or [string]::IsNullOrWhiteSpace($nextVal) -or ($vp.ContainsKey('DisallowedValues') -and ($nextVal -in $vp.DisallowedValues))) {
-                    Write-Error ([string]::Format($vp.MissingValueError, $matchedValKey)) -ErrorAction Continue
-                    exit 1
-                }
-                $valText = [string]$Arguments[++$i]
-            }
-            if ($vp.ContainsKey('Validator') -and (-not (& $vp.Validator $valText))) {
-                Write-Error ([string]::Format($vp.ValidatorError, $valText, $matchedValKey)) -ErrorAction Continue
+            if ($i + 1 -ge $Arguments.Count -or [string]::IsNullOrWhiteSpace([string]$Arguments[$i + 1]) -or ($Arguments[$i + 1] -in $vp.DisallowedValues)) {
+                Write-Error ([string]::Format($vp.MissingValueError, $argument)) -ErrorAction Continue
                 exit 1
             }
-            $seenParams[$matchedValKey] = $true
-            $outArgs.Add($matchedValKey + ':' + $valText)
+            $seenParams[$argument] = $true
+            $outArgs.Add($argument + ':' + [string]$Arguments[++$i])
             continue
         }
 
@@ -1364,8 +1080,8 @@ if ([string]::IsNullOrWhiteSpace($Command)) {
 if ($Command -ieq 'help') {
     $topics = @($RemainingArguments | Where-Object { $null -ne $_ })
     if ($topics.Count -eq 0) { Write-Usage; exit 0 }
-    if ($topics.Count -ne 1 -or $topics[0] -notin @('config', 'env', 'profile', 'skills', 'antigravity', 'hermes', 'mcp', 'status', 'dashboard', 'doctor')) {
-        Write-Error 'Unsupported help topic. Use help config, help env, help profile, help skills, help antigravity, help hermes, help mcp, help status, help dashboard, or help doctor.' -ErrorAction Continue
+    if ($topics.Count -ne 1 -or $topics[0] -notin @('config', 'env', 'profile', 'skills', 'antigravity', 'mcp', 'status', 'dashboard')) {
+        Write-Error 'Unsupported help topic. Use help config, help env, help profile, help skills, help antigravity, help mcp, help status, or help dashboard.' -ErrorAction Continue
         exit 1
     }
     Write-Usage ([string] $topics[0]).ToLowerInvariant()
@@ -1386,11 +1102,6 @@ $groupCommandMaps = @{
         build  = 'antigravity-plugins.ps1'
         status = 'antigravity-plugins.ps1'
         deploy = 'antigravity-plugins.ps1'
-    }
-    hermes = @{
-        status  = 'hermes-skills.ps1'
-        deploy  = 'hermes-skills.ps1'
-        plugins = 'hermes-plugins.ps1'
     }
     config = @{
         status = 'config-status.ps1'
@@ -1436,12 +1147,6 @@ if ($normalizedCommand -eq 'dashboard') {
         exit 0
     }
 }
-if ($normalizedCommand -eq 'doctor') {
-    if ($forwardedArguments.Count -eq 1 -and [string]$forwardedArguments[0] -ieq 'help') {
-        Write-Usage 'doctor'
-        exit 0
-    }
-}
 $groupAction = $null
 if ($groupCommandMaps.ContainsKey($normalizedCommand)) {
     if ($forwardedArguments.Count -eq 0) {
@@ -1475,7 +1180,7 @@ if ($groupCommandMaps.ContainsKey($normalizedCommand)) {
         $forwardedArguments = @('-Environment', [string] $forwardedArguments[0]) + @($forwardedArguments | Select-Object -Skip 1)
     }
 
-    if ($normalizedCommand -in @('antigravity', 'hermes', 'mcp', 'config')) {
+    if ($normalizedCommand -in @('antigravity', 'mcp', 'config')) {
         $forwardedArguments = ConvertTo-RouteArguments -CommandName $normalizedCommand -GroupAction $groupAction -Arguments $forwardedArguments
     }
 

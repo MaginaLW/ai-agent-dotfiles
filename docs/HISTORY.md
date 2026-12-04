@@ -2,6 +2,10 @@
 
 Removed code and docs stay in Git history. This page says where to find them.
 
+## Hermes platform retirement (2026-12-05)
+
+- Retired Hermes Agent support and returned the repository to dual-host (`Codex / Antigravity`) scope: removed `hermes/`, `harness-source/hermes/`, `scripts/hermes-*.ps1`, `tests/hermes-*.tests.ps1`, `tests/dashboard_hermes_profile.test.cjs`, Hermes `manifests/whitelist.psd1` / `harness-source/mcp/servers.psd1` targets, Hermes `config-sync` / `mcp-sync` / `doctor` / `agent-dotfiles` branches, and Dashboard Hermes views/controls, while adding `hermes` to `tests/repository-policy.tests.ps1` retired-platform guards. Prior Hermes Phase 1–2 records remain in Git history (`238179f` is the last commit on `main` prior to removal) and the entries below.
+
 ## Teamwork and Swarm hardening (2026-12-04 – 2026-12-05)
 
 - Hardened `waves.py`, `run.py`, `coordination.py`, `member_mailbox.py`, and `scripts/build-skills.ps1`: added deterministic non-blocking `waves.py` warnings (unordered empty `files_modified`, concurrent same-owner tasks, missing board `depends`, `reviewer` vs `requires_review: true` mismatch, and board tasks absent from `plan.json`), Windows AppContainer `AC\Temp` and broken NTFS junction guards in `run.py init`, safe missing-parent creation, explicit `Lead` coordinator error checks, `run.py publish sync-depends --plan` (returning `plan_sha256` and supporting `--manifest` before or after `sync-depends`), `server.panelLoaded`, `sys.dont_write_bytecode = True`, and `__pycache__` / `*.pyc` build exclusions.

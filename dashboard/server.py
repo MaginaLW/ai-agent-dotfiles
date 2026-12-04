@@ -66,15 +66,12 @@ from dashboard.lib.security import (  # noqa: E402
 )
 from dashboard.lib.sync_preview import (  # noqa: E402
     ALLOWED_SYNC_TARGETS,
-    HERMES_PROFILE_RE,
-    HERMES_RESERVED_PROFILES,
     PreviewRecord,
     build_sync_command,
     compute_managed_workspace_fingerprint,
     is_managed_source_path,
     parse_preview_output,
     parse_sync_status_payload,
-    validate_hermes_profile,
 )
 
 
@@ -117,7 +114,6 @@ class DashboardApp:
         self._previews: dict[str, PreviewRecord] = {}
         self._watched_manifests: list[Path] = []
         self._sync_status_cache: dict[str, Any] | None = None
-        self._sync_status_cache_by_profile: dict[str, dict[str, Any]] = {}
         self._github_cache: dict[str, Any] | None = None
         self._skills_catalog_cache = SkillsCatalogCache()
 
@@ -203,8 +199,9 @@ class DashboardApp:
         with self._lock:
             active_job = self._active_job_summary_locked()
             recent_jobs = [self._jobs[jid].to_summary() for jid in reversed(self._job_order[-10:])]
+            sync_cached = self._sync_status_cache
             gh_cached = self._github_cache
-        attention = compute_attention(repo, status_doc, gh_cached, self.sanitizer)
+        attention = compute_attention(repo, status_doc, sync_cached, gh_cached, self.sanitizer)
         return {
             "generated_at": utc_now_iso(),
             "repo": repo,
@@ -253,7 +250,7 @@ class DashboardApp:
     def get_skill(self, name: str) -> dict[str, Any] | None:
         if not isinstance(name, str) or not SKILL_NAME_RE.fullmatch(name):
             raise ValueError("invalid skill name")
-        for scope, scope_zh in (("shared", "三端共享"), ("codex-only", "Codex 专用")):
+        for scope, scope_zh in (("shared", "双端共享"), ("codex-only", "Codex 专用")):
             skill_file = self.repo_root / "skills-source" / scope / name / "SKILL.md"
             if skill_file.exists():
                 assert_plain_path_no_reparse(skill_file, allow_missing=False)
@@ -284,17 +281,11 @@ class DashboardApp:
     def invalidate_sync_status_cache(self) -> None:
         with self._lock:
             self._sync_status_cache = None
-            self._sync_status_cache_by_profile.clear()
 
-    def get_sync_status(self, refresh: bool = False, hermes_profile: str = "") -> dict[str, Any]:
-        profile = validate_hermes_profile(hermes_profile)
+    def get_sync_status(self, refresh: bool = False) -> dict[str, Any]:
         with self._lock:
-            if not refresh:
-                if profile == "" and self._sync_status_cache is not None:
-                    return self._sync_status_cache
-                cached = self._sync_status_cache_by_profile.get(profile)
-                if cached is not None:
-                    return cached
+            if not refresh and self._sync_status_cache is not None:
+                return self._sync_status_cache
 
         pwsh = shutil.which("pwsh") or "pwsh"
         script = self.repo_root / "scripts" / "agent-dotfiles.ps1"
@@ -312,15 +303,11 @@ class DashboardApp:
             argv.extend(["-HomeRoot", os.fspath(self.home_root)])
         if self.state_root is not None:
             argv.extend(["-StateRoot", os.fspath(self.state_root)])
-        if profile:
-            argv.extend(["-HermesProfile", profile])
 
         res = self.runner(argv, cwd=self.repo_root, timeout=30.0)
-        result = parse_sync_status_payload(res, self.sanitizer, hermes_profile=profile)
+        result = parse_sync_status_payload(res, self.sanitizer)
         with self._lock:
-            self._sync_status_cache_by_profile[profile] = result
-            if profile == "":
-                self._sync_status_cache = result
+            self._sync_status_cache = result
         return result
 
     def get_github(self, refresh: bool = False) -> dict[str, Any]:
@@ -358,14 +345,7 @@ class DashboardApp:
                 self._watched_manifests.append(abs_manifest)
         return probe_board_manifest(abs_manifest, self.sanitizer)
 
-    def _build_sync_command(
-        self,
-        target: str,
-        environment: str,
-        *,
-        apply_mode: bool,
-        hermes_profile: str = "",
-    ) -> tuple[str, list[str]]:
+    def _build_sync_command(self, target: str, environment: str, *, apply_mode: bool) -> tuple[str, list[str]]:
         return build_sync_command(
             self.repo_root,
             self.home_root,
@@ -373,7 +353,6 @@ class DashboardApp:
             target,
             environment,
             apply_mode=apply_mode,
-            hermes_profile=hermes_profile,
         )
 
     def _register_job_locked(self, kind: str, label_zh: str) -> JobRecord:
@@ -500,19 +479,8 @@ class DashboardApp:
 
         return self._spawn_job(f"action:{action}", label_zh, argv, timeout, on_complete=_after)
 
-    def start_sync_preview_job(
-        self,
-        target: str,
-        environment: str = "work",
-        hermes_profile: Any = "",
-    ) -> dict[str, Any]:
-        profile = validate_hermes_profile(hermes_profile)
-        label_zh, argv = self._build_sync_command(
-            target,
-            environment,
-            apply_mode=False,
-            hermes_profile=profile,
-        )
+    def start_sync_preview_job(self, target: str, environment: str = "work") -> dict[str, Any]:
+        label_zh, argv = self._build_sync_command(target, environment, apply_mode=False)
         head_sha = self._get_git_head_sha()
         pre_fp = self._compute_managed_workspace_fingerprint()
 
@@ -527,7 +495,6 @@ class DashboardApp:
                 post_head or head_sha,
                 self.sanitizer,
                 post_fp,
-                hermes_profile=profile,
             )
             if post_head != head_sha or post_fp != pre_fp:
                 preview_payload["blocked"] = True
@@ -562,9 +529,8 @@ class DashboardApp:
 
         def _after(job: JobRecord, res: RunResult, _output_sanitized: str) -> None:
             self._sync_status_cache = None
-            self._sync_status_cache_by_profile.clear()
             if res.exit_code == 0:
-                job.summary_zh = f"{label_zh} 成功，已刷新三端状态缓存"
+                job.summary_zh = f"{label_zh} 成功，已刷新双端状态缓存"
 
         with self._lock:
             if self._active_job_id is not None and self._active_job_summary_locked() is not None:
@@ -581,12 +547,7 @@ class DashboardApp:
             if current_head != rec.repo_head_sha or current_fp != rec.workspace_fingerprint:
                 return 409, {"ok": False, "error": "仓库 HEAD 或受管工作区源码已发生变化，请重新生成预览后再写入"}
 
-            label_zh, argv = self._build_sync_command(
-                rec.target,
-                rec.environment,
-                apply_mode=True,
-                hermes_profile=rec.hermes_profile,
-            )
+            label_zh, argv = self._build_sync_command(rec.target, rec.environment, apply_mode=True)
             rec.consumed = True
             try:
                 job = self._register_job_locked(f"apply:{rec.target}", label_zh)
@@ -765,17 +726,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/sync-status":
-            qs_exact = parse_qs(parsed.query, keep_blank_values=True)
-            raw_profiles = qs_exact.get("hermes_profile", [""])
-            if len(raw_profiles) > 1:
-                self._send_json(400, {"ok": False, "error": "duplicate hermes_profile parameter"})
-                return
-            try:
-                payload = self.app.get_sync_status(refresh=refresh, hermes_profile=raw_profiles[0])
-            except ValueError as exc:
-                self._send_json(400, {"ok": False, "error": self.app.sanitizer.sanitize_str(str(exc))})
-                return
-            self._send_json(200, payload)
+            self._send_json(200, self.app.get_sync_status(refresh=refresh))
             return
 
         if path == "/api/github":
@@ -844,9 +795,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/sync/preview":
             target = str(body.get("target") or "").strip()
             environment = str(body.get("environment") or "work").strip()
-            hermes_profile = body.get("hermes_profile") if "hermes_profile" in body else ""
             try:
-                job = self.app.start_sync_preview_job(target, environment, hermes_profile=hermes_profile)
+                job = self.app.start_sync_preview_job(target, environment)
             except ValueError as exc:
                 self._send_json(400, {"ok": False, "error": self.app.sanitizer.sanitize_str(str(exc))})
                 return
@@ -1101,8 +1051,6 @@ __all__ = [
     "DashboardApp",
     "DashboardHTTPServer",
     "DashboardRequestHandler",
-    "HERMES_PROFILE_RE",
-    "HERMES_RESERVED_PROFILES",
     "JobRecord",
     "LOOPBACK_URL_RE",
     "POSIX_HOME_RE",
@@ -1122,7 +1070,6 @@ __all__ = [
     "resolve_repo_relative_file",
     "server_json_path",
     "shutil",
-    "validate_hermes_profile",
     "webbrowser",
     "write_server_json",
 ]

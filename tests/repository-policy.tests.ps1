@@ -201,7 +201,7 @@ foreach ($file in $policyFiles) {
     $lineNumber = 0
     foreach ($line in [System.IO.File]::ReadLines($file.FullName)) {
         $lineNumber++
-        if ($line -match '(?i)claude|openclaw|opencode|reasonix|zcode') { $retiredHits += "$($file.FullName):$lineNumber" }
+        if ($line -match '(?i)claude|openclaw|opencode|reasonix|zcode|hermes') { $retiredHits += "$($file.FullName):$lineNumber" }
         if ($line -match '(?i)mcp') {
             if ($full.StartsWith($scriptsRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
                 if ($full -notin $allowedMcpScripts) { $mcpScriptHits += "$($file.FullName):$lineNumber" }
@@ -212,45 +212,29 @@ foreach ($file in $policyFiles) {
         }
     }
 }
-Assert-TestCondition ($retiredHits.Count -eq 0) 'no Claude, OpenClaw, OpenCode, Reasonix, or ZCode reference exists under scripts/, manifests/, harness-source/, or dashboard/'
+Assert-TestCondition ($retiredHits.Count -eq 0) 'no Claude, OpenClaw, OpenCode, Reasonix, ZCode, or Hermes reference exists under scripts/, manifests/, harness-source/, or dashboard/'
 Assert-TestCondition ($mcpScriptHits.Count -eq 0) 'MCP references under scripts/ are confined to mcp-sync.ps1, agent-dotfiles.ps1, and doctor.ps1'
 Assert-TestCondition ($mcpManifestNonCommentHits.Count -eq 0) 'MCP appears in manifests/ only as descriptive comments, never as an active operation'
-foreach ($hermesScriptRel in @('scripts/hermes-common.ps1', 'scripts/hermes-plugins.ps1')) {
-    $hermesScriptFull = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $hermesScriptRel))
-    Assert-TestCondition (Test-Path -LiteralPath $hermesScriptFull -PathType Leaf) "$hermesScriptRel exists"
-    Assert-TestCondition ($hermesScriptFull -notin $allowedMcpScripts) "$hermesScriptRel is outside the MCP script allowlist"
-    $hermesScriptText = Read-RepoText $hermesScriptRel
-    Assert-TestCondition ($hermesScriptText -notmatch '(?i)mcp') "$hermesScriptRel contains zero MCP references"
-    Assert-TestCondition ($hermesScriptText -notmatch '(?i)claude|openclaw|opencode|reasonix|zcode') "$hermesScriptRel contains zero retired platform references"
-}
 $whitelistData = Import-PowerShellDataFile -LiteralPath (Join-Path $RepoRoot 'manifests/whitelist.psd1')
 $codexConfig = $whitelistData.Codex
 Assert-TestCondition (@($codexConfig.ExcludedItems) -contains 'config.toml') 'Codex config.toml is excluded from sync'
 Assert-TestCondition ((@($codexConfig.PushItems) -notcontains 'config.toml') -and (@($codexConfig.PullItems) -notcontains 'config.toml')) 'Codex config.toml is not selected for push or pull'
 $antigravityConfig = $whitelistData.Antigravity
 Assert-TestCondition ((@($antigravityConfig.PushItems) -notcontains 'mcp_config.json') -and (@($antigravityConfig.PullItems) -notcontains 'mcp_config.json')) 'Antigravity mcp_config.json is not selected for push or pull'
-$hermesConfig = $whitelistData.Hermes
-Assert-TestCondition ($null -ne $hermesConfig) 'manifests/whitelist.psd1 declares Hermes'
-Assert-TestCondition (@($hermesConfig.ExcludedItems) -contains 'config.yaml') 'Hermes config.yaml is excluded from sync'
-Assert-TestCondition ((@($hermesConfig.PushItems) -notcontains 'config.yaml') -and (@($hermesConfig.PullItems) -notcontains 'config.yaml')) 'Hermes config.yaml is not selected for push or pull'
 Assert-TestCondition (-not $whitelistData.ContainsKey('ZCode')) 'retired ZCode platform is absent from manifests/whitelist.psd1'
+Assert-TestCondition (-not $whitelistData.ContainsKey('Hermes')) 'retired Hermes platform is absent from manifests/whitelist.psd1'
 Assert-TestCondition (-not (Read-RepoText 'scripts/deploy.ps1').Contains('mcp-sync')) 'combined deploy.ps1 does not automatically project MCP servers'
-Assert-TestCondition (-not (Read-RepoText 'scripts/deploy.ps1').Contains('hermes-skills')) 'combined deploy.ps1 does not automatically deploy Hermes skills'
-Assert-TestCondition (-not (Read-RepoText 'scripts/deploy.ps1').Contains('hermes-plugins')) 'combined deploy.ps1 does not automatically invoke Hermes plugins'
 
 . (Join-Path $RepoRoot 'scripts/mcp-sync.ps1')
 $mcpRegistry = Read-McpServerRegistry -RepoRoot $RepoRoot
-$blenderEntries = @($mcpRegistry.Servers | Where-Object { $_.Name -ceq 'blender' -and $_.Command -ceq 'uvx' })
-Assert-TestCondition ($blenderEntries.Count -eq 1) 'harness-source/mcp/servers.psd1 passes schema validation and declares blender'
-Assert-TestCondition ((@($blenderEntries[0].Platforms) -ccontains 'Antigravity') -and (@($blenderEntries[0].Platforms) -ccontains 'Codex') -and (@($blenderEntries[0].Platforms) -ccontains 'Hermes')) 'blender MCP server targets Antigravity, Codex, and Hermes'
+Assert-TestCondition (@($mcpRegistry.Servers | Where-Object { $_.Name -ceq 'blender' -and $_.Command -ceq 'uvx' }).Count -eq 1) 'harness-source/mcp/servers.psd1 passes schema validation and declares blender'
 
 # -----------------------------------------------------------------------------
-# Multi-host AGENTS.md / SOUL.md shared-core parity, Antigravity plugin, and Hermes skills
+# Dual-host AGENTS.md shared-core parity and Antigravity plugin skills
 # -----------------------------------------------------------------------------
-Write-Host '[multi-host AGENTS.md / SOUL.md parity, Antigravity plugin, and Hermes skills]'
+Write-Host '[dual-host AGENTS.md parity and Antigravity plugin skills]'
 $codexAgentsText = Read-RepoText 'codex/AGENTS.md'
 $antigravityAgentsText = Read-RepoText 'antigravity/AGENTS.md'
-$hermesSoulText = Read-RepoText 'hermes/SOUL.md'
 $sharedAgentsMarkers = @(
     '## 编码与验证',
     '## 执行与沟通',
@@ -264,40 +248,7 @@ $sharedAgentsMarkers = @(
 foreach ($marker in $sharedAgentsMarkers) {
     Assert-TestCondition ($codexAgentsText.Contains($marker)) "codex/AGENTS.md contains shared guardrail '$marker'"
     Assert-TestCondition ($antigravityAgentsText.Contains($marker)) "antigravity/AGENTS.md contains shared guardrail '$marker'"
-    Assert-TestCondition ($hermesSoulText.Contains($marker)) "hermes/SOUL.md contains shared guardrail '$marker'"
 }
-
-$hermesSkillsData = Import-PowerShellDataFile -LiteralPath (Join-Path $RepoRoot 'harness-source/hermes/skills.psd1')
-Assert-TestCondition ($hermesSkillsData.ContainsKey('SchemaVersion') -and ($hermesSkillsData.SchemaVersion -is [int]) -and ($hermesSkillsData.SchemaVersion -eq 1)) 'hermes/skills.psd1 declares SchemaVersion = 1'
-Assert-TestCondition ($hermesSkillsData.ContainsKey('Category') -and ($hermesSkillsData.Category -ceq 'ai-agent-dotfiles')) 'hermes/skills.psd1 declares Category = ai-agent-dotfiles'
-$rawHermesSkills = $hermesSkillsData.Skills
-Assert-TestCondition ($rawHermesSkills -is [array]) 'hermes/skills.psd1 declares Skills as an array'
-$hermesSkills = @($rawHermesSkills | ForEach-Object { [string] $_ })
-Assert-TestCondition (($hermesSkills.Count -ge 1) -and (@($hermesSkills | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -eq 0)) 'hermes/skills.psd1 Skills has non-empty entries'
-$seenHermesSkills = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$duplicateHermesSkills = @($hermesSkills | Where-Object { -not $seenHermesSkills.Add($_) })
-Assert-TestCondition ($duplicateHermesSkills.Count -eq 0) 'hermes/skills.psd1 Skills has zero duplicates'
-foreach ($hermesSkill in $hermesSkills) {
-    Assert-TestCondition (Test-Path -LiteralPath (Join-Path $RepoRoot "skills-source/shared/$hermesSkill/SKILL.md") -PathType Leaf) "hermes/skills.psd1 skill '$hermesSkill' exists under skills-source/shared/"
-}
-Assert-TestCondition (($hermesSkills -notcontains 'systematic-debugging') -and ($hermesSkills -notcontains 'tool-scope')) 'hermes/skills.psd1 excludes systematic-debugging and tool-scope'
-
-$hermesPluginsPath = Join-Path $RepoRoot 'harness-source/hermes/plugins.psd1'
-Assert-TestCondition (Test-Path -LiteralPath $hermesPluginsPath -PathType Leaf) 'harness-source/hermes/plugins.psd1 exists'
-$hermesPluginsRaw = Read-RepoText 'harness-source/hermes/plugins.psd1'
-Assert-TestCondition ($hermesPluginsRaw -notmatch '(?i)claude|openclaw|opencode|reasonix|zcode') 'hermes/plugins.psd1 contains zero retired platform references'
-Assert-TestCondition ($hermesPluginsRaw -notmatch '(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\\\s]+\\') 'hermes/plugins.psd1 contains zero machine-private paths'
-Assert-TestCondition ($hermesPluginsRaw -notmatch '(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z-_]{35}|gh[opusr]_[A-Za-z0-9_]{36}|github_pat_[A-Za-z0-9_]{22,}|xox[bpars]-[A-Za-z0-9-]{10,}|-----BEGIN ((?:RSA|OPENSSH|EC|ENCRYPTED|PKCS8) )?PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{20,})') 'hermes/plugins.psd1 contains zero literal secrets'
-Assert-TestCondition ($hermesPluginsRaw -notmatch '(?i)(?:default[_-]?model|reasoning[_-]?effort|\b(?:gpt-[0-9]|o[134]-|gemini-[0-9]))') 'hermes/plugins.psd1 contains zero model or reasoning-effort defaults'
-$hermesPluginsData = Import-PowerShellDataFile -LiteralPath $hermesPluginsPath
-Assert-TestCondition ($hermesPluginsData.ContainsKey('SchemaVersion') -and ($hermesPluginsData.SchemaVersion -is [int]) -and ($hermesPluginsData.SchemaVersion -eq 1)) 'hermes/plugins.psd1 declares SchemaVersion = 1'
-Assert-TestCondition (((@($hermesPluginsData.Keys | Sort-Object -CaseSensitive) -join ',') -ceq 'Plugins,SchemaVersion')) 'hermes/plugins.psd1 declares exact top-level keys Plugins and SchemaVersion'
-Assert-TestCondition ($hermesPluginsData.Plugins -is [array]) 'hermes/plugins.psd1 declares Plugins as an array'
-. (Join-Path $RepoRoot 'scripts/hermes-plugins.ps1')
-$validatedHermesPlugins = Get-HermesPluginsManifest -RepoRoot $RepoRoot
-Assert-TestCondition ($validatedHermesPlugins.SchemaVersion -eq 1 -and ($validatedHermesPlugins.Plugins -is [array])) 'hermes/plugins.psd1 passes Get-HermesPluginsManifest schema validation'
-$advDelegationEntries = @($validatedHermesPlugins.Plugins | Where-Object { $_.Name -ceq 'advanced-delegation' })
-Assert-TestCondition ($advDelegationEntries.Count -eq 1 -and $advDelegationEntries[0].Enabled -eq $true -and $advDelegationEntries[0].Source -ceq 'catalog:official' -and $advDelegationEntries[0].Provenance -ceq 'catalog' -and $advDelegationEntries[0].Version -ceq 'ANY' -and $advDelegationEntries[0].Revision -ceq 'ANY') 'hermes/plugins.psd1 declares advanced-delegation with cross-machine catalog ANY policy'
 
 $pluginsData = Import-PowerShellDataFile -LiteralPath (Join-Path $RepoRoot 'harness-source/antigravity/plugins.psd1')
 Assert-TestCondition ($pluginsData.ContainsKey('ManagedPlugin') -and ($pluginsData.ManagedPlugin -is [hashtable])) 'plugins.psd1 declares ManagedPlugin hashtable'

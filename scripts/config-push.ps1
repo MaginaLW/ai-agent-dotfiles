@@ -6,14 +6,12 @@
 
 .DESCRIPTION
     Plans an add (absent in the repo) or update (content differs; home wins) for every
-    managed file. Codex reads from ~/.codex, Antigravity reads from ~/.gemini/config, and
-    Hermes reads from AppData/Local/hermes.
+    managed file. Codex reads from ~/.codex and Antigravity reads from ~/.gemini/config.
     Directories are copied file-by-file and never pruned: repo-only files stay
     untouched. ExcludedItems and CommonExcludedItems are never captured.
 
-    When Codex, Antigravity, or Hermes managed instructions (AGENTS.md or SOUL.md)
-    contain the config-sync managed block, only that block's content is captured;
-    personal content outside the block stays local.
+    When Codex or Antigravity AGENTS.md contains the config-sync managed block, only that
+    block's content is captured; personal content outside the block stays local.
 
     -Apply stages every repo file it overwrites to
     <BackupRoot>\config-push-stage-<timestamp>\, writes the capture, then runs two
@@ -32,7 +30,7 @@
     Home directory. Defaults to $env:USERPROFILE.
 
 .PARAMETER Platform
-    One or more of Codex, Antigravity, Hermes. Defaults to Codex.
+    One or more of Codex, Antigravity. Defaults to Codex.
 
 .PARAMETER BackupRoot
     Root for the revert stage. Defaults to $env:USERPROFILE\.ai-agent-dotfiles-backups.
@@ -51,7 +49,6 @@ param(
     [string] $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
     [string] $HomeRoot = $env:USERPROFILE,
     [string[]] $Platform = @('Codex'),
-    [string] $HermesProfile,
     [string] $BackupRoot = (Join-Path $env:USERPROFILE '.ai-agent-dotfiles-backups'),
     [switch] $SkipSecretScan,
     [switch] $SkipPathScan
@@ -66,10 +63,6 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $Platform = Resolve-ConfigPlatforms -Values $Platform
 $BackupRoot = Resolve-ConfigBackupRoot -RepoRoot $RepoRoot -BackupRoot $BackupRoot
-$hermesProfileExplicit = $PSBoundParameters.ContainsKey('HermesProfile')
-if ($hermesProfileExplicit) {
-    Assert-HermesProfileSelector -Profile $HermesProfile
-}
 
 function Find-MachinePrivatePaths {
     # Scan only the just-captured files (not the whole tree, which legitimately
@@ -125,22 +118,8 @@ function Restore-Plan {
 function Get-ConfigPushPlan {
     $plan = [System.Collections.Generic.List[object]]::new()
     foreach ($target in (Get-ConfigTargets -RepoRoot $RepoRoot -HomeRoot $HomeRoot -Platform $Platform -ItemKeys 'PushItems')) {
-        $targetHomeRoot = $target.HomeRoot
-        if ($target.Name -ceq 'Hermes') {
-            $hermesState = Get-ConfigHermesRootState -HomeRoot $HomeRoot -HermesProfile $HermesProfile -ExplicitProfile:$hermesProfileExplicit
-            if ($hermesState.Blocked) {
-                throw "Hermes config push blocked ($($hermesState.Reason))."
-            }
-            if (-not $hermesState.Installed) {
-                if (-not $hermesState.IsDefault) {
-                    throw "Hermes config push refused ($($hermesState.Reason)): profile '$($hermesState.Profile)' is not installed."
-                }
-                continue
-            }
-            $targetHomeRoot = $hermesState.Path
-        }
         foreach ($item in $target.Items) {
-            $homeItem = Join-Path $targetHomeRoot $item
+            $homeItem = Join-Path $target.HomeRoot $item
             $repoItem = Join-Path $target.RepoRoot $item
             Assert-PlainPathNoReparse -Path $homeItem -AllowMissing
             Assert-PlainPathNoReparse -Path $repoItem -AllowMissing

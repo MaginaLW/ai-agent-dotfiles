@@ -53,33 +53,23 @@ function Invoke-ParserCase {
 Write-Host 'unified CLI: env and config/profile routing'
 $result = Invoke-Entry -Arguments @('help')
 Assert ($result.Code -eq 0 -and $result.Out -match 'Usage:' -and $result.Out -match 'Commands: help') 'help displays usage and exits successfully'
-Assert ($result.Out -match 'sync, env deploy, antigravity deploy, hermes deploy, mcp deploy, config pull/push, profile apply, and skills promote require exactly one explicit mode' -and $result.Out -match 'build generates output; env list -JsonPath writes a report without a mode') 'help distinguishes mode-gated actions from other writes'
-foreach ($group in @('config', 'env', 'profile', 'skills', 'antigravity', 'hermes', 'mcp')) {
+Assert ($result.Out -match 'sync, env deploy, antigravity deploy, mcp deploy, config pull/push, profile apply, and skills promote require exactly one explicit mode' -and $result.Out -match 'build generates output; env list -JsonPath writes a report without a mode') 'help distinguishes mode-gated actions from other writes'
+foreach ($group in @('config', 'env', 'profile', 'skills', 'antigravity', 'mcp')) {
     foreach ($helpArgs in @(@('help', $group), @($group, 'help'))) {
         # One grouping keeps the native -File boundary; the rest are pure usage echoes.
         $result = Invoke-ParserCase -Arguments $helpArgs -Native:(($helpArgs -join ' ') -eq 'help config')
         Assert ($result.Code -eq 0 -and $result.Out -match "agent-dotfiles.ps1 $group <action>" -and $result.Out -notmatch 'Invoking script') "group help returns without executing a child: $($helpArgs -join ' ')"
         if ($group -eq 'config') {
-            Assert ($result.Out -match 'repository -> home' -and $result.Out -match 'home -> repository' -and $result.Out -match 'not git push' -and $result.Out -match 'Hermes' -and $result.Out -match '-HermesProfile') 'config help explains directions, Hermes support, -HermesProfile, and distinguishes capture from Git publication'
+            Assert ($result.Out -match 'repository -> home' -and $result.Out -match 'home -> repository' -and $result.Out -match 'not git push') 'config help explains directions and distinguishes capture from Git publication'
         }
         if ($group -eq 'antigravity') {
             Assert ($result.Out -match '-ExternalPlugin' -and $result.Out -notmatch 'two-skill') 'antigravity help documents -ExternalPlugin and avoids stale two-skill wording'
-        }
-        if ($group -eq 'hermes') {
-            Assert ($result.Out -match '%LOCALAPPDATA%/hermes/skills/ai-agent-dotfiles' -and $result.Out -match '-Retire' -and $result.Out -match 'plugins:' -and $result.Out -match '-Profile') 'hermes help documents live root, plugins, -Profile, and -Retire'
-        }
-        if ($group -eq 'mcp') {
-            Assert ($result.Out -match 'Hermes' -and $result.Out -match '-HermesProfile') 'mcp help documents Hermes projection and -HermesProfile'
         }
     }
 }
 foreach ($helpArgs in @(@('help', 'status'), @('status', 'help'))) {
     $result = Invoke-ParserCase -Arguments $helpArgs
-    Assert ($result.Code -eq 0 -and $result.Out -match 'agent-dotfiles.ps1 status' -and $result.Out -match 'strictly read-only' -and $result.Out -match '-HermesProfile' -and $result.Out -match 'hermes plugins' -and $result.Out -notmatch 'Invoking script') "status help returns usage: $($helpArgs -join ' ')"
-}
-foreach ($helpArgs in @(@('help', 'doctor'), @('doctor', 'help'))) {
-    $result = Invoke-ParserCase -Arguments $helpArgs
-    Assert ($result.Code -eq 0 -and $result.Out -match 'agent-dotfiles.ps1 doctor' -and $result.Out -match 'strictly read-only' -and $result.Out -match '-HermesProfile' -and $result.Out -notmatch 'Invoking script') "doctor help returns usage: $($helpArgs -join ' ')"
+    Assert ($result.Code -eq 0 -and $result.Out -match 'agent-dotfiles.ps1 status' -and $result.Out -match 'strictly read-only' -and $result.Out -notmatch 'Invoking script') "status help returns usage: $($helpArgs -join ' ')"
 }
 foreach ($helpArgs in @(@('help', 'dashboard'), @('dashboard', 'help'))) {
     $result = Invoke-ParserCase -Arguments $helpArgs
@@ -329,8 +319,8 @@ Assert ($result.Code -eq 1 -and $result.Out -match 'Unsupported' -and $result.Ou
 Write-Host 'unified CLI: MCP routes and mode boundaries'
 Set-TestFile -Path (Join-Path $pluginScripts 'mcp-sync.ps1') -Content (@(
     '[CmdletBinding()]',
-    'param([ValidateSet("Status","Deploy")][string] $Action = "Status", [string] $RepoRoot, [string] $HomeRoot, [string[]] $Platform = @(), [string] $HermesProfile, [string[]] $Server = @(), [string] $BackupRoot, [string] $JsonPath, [switch] $Json, [switch] $Apply, [switch] $SkipSecretScan)',
-    '[pscustomobject]@{ Action=$Action; RepoRoot=$RepoRoot; HomeRoot=$HomeRoot; Platform=@($Platform); HermesProfile=$HermesProfile; Server=@($Server); BackupRoot=$BackupRoot; JsonPath=$JsonPath; Json=[bool]$Json; Apply=[bool]$Apply; SkipSecretScan=[bool]$SkipSecretScan } | ConvertTo-Json -Compress'
+    'param([ValidateSet("Status","Deploy")][string] $Action = "Status", [string] $RepoRoot, [string] $HomeRoot, [string[]] $Platform = @(), [string[]] $Server = @(), [string] $BackupRoot, [string] $JsonPath, [switch] $Json, [switch] $Apply, [switch] $SkipSecretScan)',
+    '[pscustomobject]@{ Action=$Action; RepoRoot=$RepoRoot; HomeRoot=$HomeRoot; Platform=@($Platform); Server=@($Server); BackupRoot=$BackupRoot; JsonPath=$JsonPath; Json=[bool]$Json; Apply=[bool]$Apply; SkipSecretScan=[bool]$SkipSecretScan } | ConvertTo-Json -Compress'
 ) -join "`n")
 $result = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('mcp', 'status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-Platform', 'Antigravity,Codex', '-Server', 'blender', '-Json')
 $mcpPayload = $null
@@ -348,15 +338,10 @@ foreach ($badMcp in @(
     @('status', '-Apply'),
     @('status', '-BackupRoot', $work),
     @('status', '-SkipSecretScan'),
-    @('status', '-HermesProfile'),
-    @('status', '-HermesProfile', 'root'),
-    @('status', '-HermesProfile', 'DEFAULT'),
-    @('status', '-HermesProfile', 'work', '-HermesProfile', 'default'),
     @('deploy'),
     @('deploy', '-DryRun', '-Apply'),
     @('deploy', '-Apply:$true'),
     @('deploy', '-DryRun', '-Platform', 'Invalid'),
-    @('deploy', '-DryRun', '-HermesProfile', 'tmp'),
     @('deploy', '-DryRun', '-Server', 'Bad Name'),
     @('deploy', '-DryRun', '-Repo'),
     @('deploy', '-DryRun', 'extra-pos')
@@ -371,128 +356,6 @@ $mcpLiteral = $null
 try { $mcpLiteral = ($result.Out -split "`n" | Where-Object { $_.StartsWith('{') }) | ConvertFrom-Json } catch { $mcpLiteral = $null }
 Assert ($result.Code -eq 0 -and $null -ne $mcpLiteral -and $mcpLiteral.RepoRoot -eq '-Apply' -and $mcpLiteral.HomeRoot -eq '-DryRun' -and (-not $mcpLiteral.Apply)) 'mcp deploy preserves literal mode strings as path values without activation'
 
-$mcpHermesRes = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('mcp', 'status', '-Platform', 'Hermes', '-HermesProfile', 'work', '-Json')
-$mcpHermesPayload = $null
-try { $mcpHermesPayload = $mcpHermesRes.Out | ConvertFrom-Json } catch { $mcpHermesPayload = $null }
-Assert ($mcpHermesRes.Code -eq 0 -and $null -ne $mcpHermesPayload -and ($mcpHermesPayload.Platform -join ',') -eq 'Hermes' -and $mcpHermesPayload.HermesProfile -ceq 'work') 'mcp status -Platform Hermes -HermesProfile work forwards Hermes and profile cleanly'
-
-$mcpDeployProfRes = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('mcp', 'deploy', '-Platform', 'Hermes', '-HermesProfile', 'default', '-DryRun', '-Json')
-$mcpDeployProfPayload = $null
-try { $mcpDeployProfPayload = $mcpDeployProfRes.Out | ConvertFrom-Json } catch { $mcpDeployProfPayload = $null }
-Assert ($mcpDeployProfRes.Code -eq 0 -and $null -ne $mcpDeployProfPayload -and $mcpDeployProfPayload.HermesProfile -ceq 'default' -and (-not $mcpDeployProfPayload.Apply)) 'mcp deploy forwards -HermesProfile cleanly in DryRun'
-
-$cfgHermesRes = Invoke-ParserCase -Arguments @('config', 'status', '-RepoRoot', $RepoRoot, '-HomeRoot', $fakeHome, '-Platform', 'Hermes', '-Json')
-$cfgHermesPayload = $null
-try { $cfgHermesPayload = $cfgHermesRes.Out | ConvertFrom-Json } catch { $cfgHermesPayload = $null }
-Assert ($cfgHermesRes.Code -eq 0 -and $null -ne $cfgHermesPayload -and @($cfgHermesPayload)[0].Platform -eq 'Hermes' -and @($cfgHermesPayload)[0].Status -eq 'not-installed') 'config status -Platform Hermes routes cleanly and reports not-installed on absent home'
-
-$hermesProfHome = Join-Path $work 'hermes-prof-home'
-$hermesProfWork = Join-Path $hermesProfHome 'AppData/Local/hermes/profiles/work'
-New-Item -ItemType Directory -Path $hermesProfWork -Force | Out-Null
-Set-TestFile -Path (Join-Path $hermesProfWork 'config.yaml') -Content "model: fixture`n"
-
-$cfgProfRes = Invoke-ParserCase -Arguments @('config', 'status', '-RepoRoot', $RepoRoot, '-HomeRoot', $hermesProfHome, '-Platform', 'Hermes', '-HermesProfile', 'work', '-Json')
-$cfgProfPayload = $null
-try { $cfgProfPayload = $cfgProfRes.Out | ConvertFrom-Json } catch { $cfgProfPayload = $null }
-Assert ($cfgProfRes.Code -eq 0 -and $null -ne $cfgProfPayload -and @($cfgProfPayload)[0].Platform -eq 'Hermes' -and @($cfgProfPayload)[0].Status -eq 'repo-only') 'config status forwards -HermesProfile cleanly to real named profile'
-
-$cfgPullProfRes = Invoke-Entry -Arguments @('config', 'pull', '-RepoRoot', $RepoRoot, '-HomeRoot', $hermesProfHome, '-Platform', 'Hermes', '-HermesProfile:work', '-DryRun', '-Json')
-$cfgPullProfPayload = $null
-try { $cfgPullProfPayload = $cfgPullProfRes.Out | ConvertFrom-Json } catch { $cfgPullProfPayload = $null }
-Assert ($cfgPullProfRes.Code -eq 0 -and $null -ne $cfgPullProfPayload -and $cfgPullProfPayload.HermesProfile -ceq 'work') 'config pull -DryRun -Json forwards -HermesProfile colon syntax cleanly'
-
-Set-TestFile -Path (Join-Path $pluginScripts 'config-push.ps1') -Content 'param([string[]] $Platform = @(), [string] $HermesProfile, [switch] $Apply) [pscustomobject]@{ Platform=@($Platform); HermesProfile=$HermesProfile; Apply=[bool]$Apply } | ConvertTo-Json -Compress'
-$cfgPushProfRes = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('config', 'push', '-Platform', 'Hermes', '-HermesProfile', 'work', '-DryRun')
-Assert ($cfgPushProfRes.Code -eq 0 -and $cfgPushProfRes.Out -match '"HermesProfile":"work"' -and $cfgPushProfRes.Out -match '"Apply":false') 'config push -DryRun forwards -HermesProfile cleanly'
-
-foreach ($badCfgProf in @(
-    @('status', '-Platform', 'Hermes', '-HermesProfile'),
-    @('status', '-Platform', 'Hermes', '-HermesProfile:'),
-    @('status', '-Platform', 'Hermes', '-HermesProfile', 'root'),
-    @('status', '-Platform', 'Hermes', '-HermesProfile', 'DEFAULT'),
-    @('status', '-Platform', 'Hermes', '-HermesProfile', 'work', '-HermesProfile', 'default'),
-    @('pull', '-Platform', 'Hermes', '-HermesProfile', 'hermes', '-DryRun'),
-    @('push', '-Platform', 'Hermes', '-HermesProfile', 'sudo', '-DryRun')
-)) {
-    $rBadCfgProf = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments (@('config') + $badCfgProf)
-    Assert ($rBadCfgProf.Code -eq 1 -and $rBadCfgProf.Out -notmatch 'Invoking script') "config rejects invalid -HermesProfile before dispatch: $($badCfgProf -join ' ')"
-}
-
-$docProfRes = Invoke-ParserCase -Arguments @('doctor', '-RepoRoot', $RepoRoot, '-HomeRoot', $fakeHome, '-HermesProfile', 'work', '-SkipSecretsScan')
-Assert ($docProfRes.Code -eq 0 -and $docProfRes.Out -match 'Hermes default home not found|hermes-profile-not-found') 'doctor forwards -HermesProfile cleanly'
-$docBadProfRes = Invoke-ParserCase -Arguments @('doctor', '-RepoRoot', $RepoRoot, '-HomeRoot', $fakeHome, '-HermesProfile', 'root', '-SkipSecretsScan')
-Assert ($docBadProfRes.Code -ne 0 -and $docBadProfRes.Out -match 'hermes-profile-name-invalid') 'doctor rejects reserved -HermesProfile'
-
-Write-Host 'unified CLI: Hermes routes and mode boundaries'
-Set-TestFile -Path (Join-Path $pluginScripts 'hermes-skills.ps1') -Content (@(
-    '[CmdletBinding()]',
-    'param([ValidateSet("Status","Deploy")][string] $Action = "Status", [string] $Profile, [string] $RepoRoot, [string] $HomeRoot, [string] $StateRoot, [string[]] $Retire = @(), [string] $JsonPath, [switch] $Json, [switch] $Apply, [switch] $SkipSecretScan)',
-    'if ($Action -ceq "Status" -and $Apply) { throw "invalid-status-apply" }',
-    '$effProfile = if ($Profile) { $Profile } else { "default" }',
-    '[pscustomobject]@{ SchemaVersion=1; Action=$Action; State="checked"; Reason=$null; Profile=$effProfile; ActiveProfile="default"; AvailableProfiles=@("default"); Category="ai-agent-dotfiles"; LiveRoot="%LOCALAPPDATA%/hermes/skills/ai-agent-dotfiles"; Summary=[pscustomobject]@{ install=0; update=0; unchanged=8; prune=0; unknown=0; blocked=0 }; RequestedProfile=$Profile; RepoRoot=$RepoRoot; HomeRoot=$HomeRoot; StateRoot=$StateRoot; Retire=@($Retire); JsonPath=$JsonPath; Json=[bool]$Json; Apply=[bool]$Apply; SkipSecretScan=[bool]$SkipSecretScan } | ConvertTo-Json -Depth 5 -Compress'
-) -join "`n")
-
-Set-TestFile -Path (Join-Path $pluginScripts 'hermes-plugins.ps1') -Content (@(
-    '[CmdletBinding()]',
-    'param([ValidateSet("Status")][string] $Action = "Status", [string] $Profile, [string] $RepoRoot, [string] $HomeRoot, [string] $JsonPath, [switch] $Json)',
-    '$effProfile = if ($Profile) { $Profile } else { "default" }',
-    '$pRoot = if ($effProfile -ceq "default") { "%LOCALAPPDATA%/hermes/plugins" } else { "%LOCALAPPDATA%/hermes/profiles/$effProfile/plugins" }',
-    '[pscustomobject]@{ SchemaVersion=1; Action=$Action; State="checked"; Reason=$null; Profile=$effProfile; ActiveProfile="default"; AvailableProfiles=@("default"); PluginsRoot=$pRoot; Summary=[pscustomobject]@{ unchanged=0; missing=0; different=0; blocked=0; untracked=2 }; Items=@([pscustomobject]@{ Name="sample-plugin"; Key="sample-plugin"; Kind="standalone"; Version="1.0.0"; Declared=$false; Action="untracked"; Reason="untracked-live-plugin"; Source="catalog:official"; Provenance="catalog"; Revision="abc1234"; Enabled=$true }); RequestedProfile=$Profile; RepoRoot=$RepoRoot; HomeRoot=$HomeRoot; JsonPath=$JsonPath; Json=[bool]$Json } | ConvertTo-Json -Depth 6 -Compress'
-) -join "`n")
-
-$hermesStatusRes = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('hermes', 'status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'hermes-state'), '-Profile', 'work', '-Json')
-$hermesStatusPayload = $null
-try { $hermesStatusPayload = $hermesStatusRes.Out | ConvertFrom-Json } catch { $hermesStatusPayload = $null }
-Assert ($hermesStatusRes.Code -eq 0 -and $null -ne $hermesStatusPayload -and $hermesStatusPayload.Action -ceq 'Status' -and $hermesStatusPayload.RequestedProfile -ceq 'work' -and (-not $hermesStatusPayload.Apply) -and $hermesStatusPayload.Json -and $hermesStatusRes.Out -notmatch 'Invoking script|Command result') 'hermes status -Profile -Json forwards Status and Profile cleanly without banners'
-
-$hermesPluginsRes = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('hermes', 'plugins', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-Profile', 'work', '-JsonPath', (Join-Path $work 'hp-report.json'), '-Json')
-$hermesPluginsPayload = $null
-try { $hermesPluginsPayload = $hermesPluginsRes.Out | ConvertFrom-Json } catch { $hermesPluginsPayload = $null }
-Assert ($hermesPluginsRes.Code -eq 0 -and $null -ne $hermesPluginsPayload -and $hermesPluginsPayload.Action -ceq 'Status' -and $hermesPluginsPayload.RequestedProfile -ceq 'work' -and $hermesPluginsPayload.JsonPath -eq (Join-Path $work 'hp-report.json') -and $hermesPluginsPayload.Json -and $hermesPluginsRes.Out -notmatch 'Invoking script|Command result') 'hermes plugins -Profile -JsonPath -Json forwards Status cleanly without banners'
-
-$hermesDryRes = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('hermes', 'deploy', '-DryRun', '-Profile', 'work', '-Retire', 'old-a,old-b')
-Assert ($hermesDryRes.Code -eq 0 -and $hermesDryRes.Out -match '"Action":"Deploy"' -and $hermesDryRes.Out -match '"RequestedProfile":"work"' -and $hermesDryRes.Out -match '"Apply":false' -and $hermesDryRes.Out -match '"old-a,old-b"') 'hermes deploy -DryRun forwards Deploy without Apply and preserves -Profile and -Retire'
-
-$hermesApplyRes = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('hermes', 'deploy', '-Apply', '-Profile', 'default', '-SkipSecretScan')
-Assert ($hermesApplyRes.Code -eq 0 -and $hermesApplyRes.Out -match '"Action":"Deploy"' -and $hermesApplyRes.Out -match '"RequestedProfile":"default"' -and $hermesApplyRes.Out -match '"Apply":true' -and $hermesApplyRes.Out -match '"SkipSecretScan":true') 'hermes deploy -Apply forwards explicit Apply and -Profile'
-
-foreach ($badHermes in @(
-    @('status', '-DryRun'),
-    @('status', '-Apply'),
-    @('status', '-Retire', 'alpha'),
-    @('status', '-SkipSecretScan'),
-    @('status', '-Profile'),
-    @('status', '-Profile', 'root'),
-    @('status', '-Profile', 'DEFAULT'),
-    @('status', '-Profile', 'work', '-Profile', 'default'),
-    @('plugins', '-DryRun'),
-    @('plugins', '-Apply'),
-    @('plugins', '-Apply:$true'),
-    @('plugins', '-StateRoot', $work),
-    @('plugins', '-Retire', 'alpha'),
-    @('plugins', '-SkipSecretScan'),
-    @('plugins', '-Profile'),
-    @('plugins', '-Profile', 'test'),
-    @('plugins', '-Profile', 'hermes'),
-    @('plugins', '-Profile', 'work', '-Profile', 'default'),
-    @('deploy'),
-    @('deploy', '-DryRun', '-Apply'),
-    @('deploy', '-Apply:$true'),
-    @('deploy', '-DryRun', '-Profile', 'sudo'),
-    @('deploy', '-DryRun', '-Retire', 'bad name'),
-    @('deploy', '-DryRun', '-Repo'),
-    @('deploy', '-DryRun', 'extra-pos')
-)) {
-    $useNative = ($badHermes -join ' ') -in @('deploy -Apply:$true', 'plugins -Apply:$true')
-    $result = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments (@('hermes') + $badHermes) -Native:$useNative
-    Assert ($result.Code -eq 1 -and $result.Out -notmatch 'Invoking script') "hermes rejects invalid route arguments before dispatch: $($badHermes -join ' ')"
-}
-
-$hermesLitRes = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('hermes', 'deploy', '-RepoRoot', '-Apply', '-HomeRoot', '-DryRun', '-DryRun')
-$hermesLiteral = $null
-try { $hermesLiteral = ($hermesLitRes.Out -split "`n" | Where-Object { $_.StartsWith('{') }) | ConvertFrom-Json } catch { $hermesLiteral = $null }
-Assert ($hermesLitRes.Code -eq 0 -and $null -ne $hermesLiteral -and $hermesLiteral.RepoRoot -eq '-Apply' -and $hermesLiteral.HomeRoot -eq '-DryRun' -and (-not $hermesLiteral.Apply)) 'hermes deploy preserves literal mode strings as path values without activation'
-
 Write-Host 'unified CLI: top-level status command and aggregation'
 foreach ($badStatus in @(
     @('-DryRun'),
@@ -504,17 +367,12 @@ foreach ($badStatus in @(
     @('-RepoRoot'),
     @('-HomeRoot'),
     @('-StateRoot'),
-    @('-HermesProfile'),
-    @('-HermesProfile', '-Json'),
-    @('-HermesProfile', 'root'),
-    @('-HermesProfile', 'DEFAULT'),
-    @('-HermesProfile', 'work', '-HermesProfile', 'default'),
     @('-Json', '-Json'),
     @('extra-positional')
 )) {
     $useNative = ($badStatus -join ' ') -eq '-DryRun:$true'
     $result = Invoke-ParserCase -Arguments (@('status') + $badStatus) -Native:$useNative
-    Assert ($result.Code -eq 1 -and ($result.Out -match 'accepts no -DryRun or -Apply mode|Unsupported status argument|Missing path value|Missing value for -HermesProfile|Duplicate status argument|hermes-profile-name-invalid') -and $result.Out -notmatch 'Invoking script') "status rejects invalid argument: $($badStatus -join ' ')"
+    Assert ($result.Code -eq 1 -and ($result.Out -match 'accepts no -DryRun or -Apply mode|Unsupported status argument|Missing path value|Duplicate status argument') -and $result.Out -notmatch 'Invoking script') "status rejects invalid argument: $($badStatus -join ' ')"
 }
 
 $statusOut = Invoke-ParserCase -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'))
@@ -525,8 +383,6 @@ Assert ($statusOut.Out -match '\[Codex Live Skills\]') 'status output contains C
 Assert ($statusOut.Out -match '\[Config Status\]') 'status output contains Config Status section'
 Assert ($statusOut.Out -match '\[Antigravity Plugins\]') 'status output contains Antigravity Plugins section'
 Assert ($statusOut.Out -match '\[MCP Projections\]') 'status output contains MCP Projections section'
-Assert ($statusOut.Out -match '\[Hermes Skills\]') 'status output contains Hermes Skills section'
-Assert ($statusOut.Out -match '\[Hermes Plugins\]') 'status output contains Hermes Plugins section'
 Assert ($statusOut.Out -notmatch 'Invoking script|Command result') 'status human-readable emits no wrapper invocation banners'
 
 Set-TestFile -Path (Join-Path $fixtureRepo 'harness-source/mcp/servers.psd1') -Content @'
@@ -559,11 +415,9 @@ Assert ($parsedStatus.SchemaVersion -eq 1) 'status JSON contains SchemaVersion =
 Assert ($null -ne $parsedStatus.Environment -and $parsedStatus.Environment.Available -contains 'work') 'status JSON contains Environment section'
 Assert ($null -ne $parsedStatus.Config -and ($parsedStatus.Config -is [array] -or $null -ne $parsedStatus.Config.Error)) 'status JSON contains Config section'
 Assert ($parsedStatus.Antigravity.Error -and $parsedStatus.Summary.Antigravity -eq 'error') 'status JSON identifies the failed plugin query'
-Assert ($parsedStatus.Hermes.Error -and $parsedStatus.Summary.Hermes -eq 'error') 'status JSON identifies the failed Hermes query when manifest is absent'
-Assert ($parsedStatus.HermesPlugins.Error -and $parsedStatus.Summary.HermesPlugins -eq 'error') 'status JSON identifies the failed HermesPlugins query when manifest is absent'
 Assert ($null -ne $parsedStatus.Mcp) 'status JSON contains Mcp section'
 Assert ($null -ne $parsedStatus.Skills -and $parsedStatus.Skills.State -eq 'unavailable' -and $null -eq $parsedStatus.Skills.Summary -and $null -eq $parsedStatus.Skills.Error) 'status JSON contains Skills section with unavailable state'
-Assert ($null -ne $parsedStatus.Summary -and $null -ne $parsedStatus.Summary.Environment -and $parsedStatus.Summary.Skills -eq 'unavailable' -and $null -ne $parsedStatus.Summary.Config -and $null -ne $parsedStatus.Summary.Antigravity -and $null -ne $parsedStatus.Summary.Hermes -and $null -ne $parsedStatus.Summary.HermesPlugins -and $null -ne $parsedStatus.Summary.Mcp) 'status JSON contains Summary section with all 7 subsystems'
+Assert ($null -ne $parsedStatus.Summary -and $null -ne $parsedStatus.Summary.Environment -and $parsedStatus.Summary.Skills -eq 'unavailable' -and $null -ne $parsedStatus.Summary.Config -and $null -ne $parsedStatus.Summary.Antigravity -and $null -ne $parsedStatus.Summary.Mcp) 'status JSON contains Summary section with all 5 subsystems'
 
 foreach ($output in @($mcpResult.Out, [IO.File]::ReadAllText($reportPath), $jsonResult.Out)) {
     Assert ($output -notmatch 'private-fixture-mode|private-fixture-header|declared-mode|declared-header') 'entire JSON output omits live and declared MCP values'
@@ -580,12 +434,10 @@ foreach ($output in @($mcpResult.Out, [IO.File]::ReadAllText($reportPath), $json
 # Mock stub aggregation tests in isolated pluginScripts
 Set-TestFile -Path (Join-Path $pluginScripts 'config-status.ps1') -Content (@(
     '[CmdletBinding()]',
-    'param([string] $RepoRoot, [string] $HomeRoot, [string[]] $Platform, [string] $HermesProfile, [switch] $Json)',
-    '$hermesDetail = if ($HermesProfile) { "mock-hermes:$HermesProfile" } else { "mock-hermes:default" }',
+    'param([string] $RepoRoot, [string] $HomeRoot, [string[]] $Platform, [switch] $Json)',
     '@(',
     '  [pscustomobject]@{ Platform="Codex"; Item="AGENTS.md"; Status="in-sync"; Detail="mock-block" },',
-    '  [pscustomobject]@{ Platform="Antigravity"; Item="AGENTS.md"; Status="differs"; Detail="mock-block" },',
-    '  [pscustomobject]@{ Platform="Hermes"; Item="SOUL.md"; Status="in-sync"; Detail=$hermesDetail }',
+    '  [pscustomobject]@{ Platform="Antigravity"; Item="AGENTS.md"; Status="differs"; Detail="mock-block" }',
     ') | ConvertTo-Json -Depth 5'
 ) -join "`n")
 
@@ -612,12 +464,11 @@ Set-TestFile -Path (Join-Path $pluginScripts 'antigravity-plugins.ps1') -Content
 
 Set-TestFile -Path (Join-Path $pluginScripts 'mcp-sync.ps1') -Content (@(
     '[CmdletBinding()]',
-    'param([ValidateSet("Status","Deploy")][string] $Action = "Status", [string] $RepoRoot, [string] $HomeRoot, [string[]] $Platform = @(), [string] $HermesProfile, [string[]] $Server = @(), [string] $BackupRoot, [string] $JsonPath, [switch] $Json, [switch] $Apply, [switch] $SkipSecretScan)',
+    'param([ValidateSet("Status","Deploy")][string] $Action = "Status", [string] $RepoRoot, [string] $HomeRoot, [string[]] $Platform = @(), [string[]] $Server = @(), [string] $BackupRoot, [string] $JsonPath, [switch] $Json, [switch] $Apply, [switch] $SkipSecretScan)',
     'if ($Action -eq "Status") {',
     '  [pscustomobject]@{',
     '    SchemaVersion = 1;',
-    '    HermesProfile = $HermesProfile;',
-    '    Platforms = @("Antigravity", "Codex", "Hermes");',
+    '    Platforms = @("Antigravity", "Codex");',
     '    Servers = @("blender");',
     '    Summary = [pscustomobject]@{ add = 0; update = 1; unchanged = 1; blocked = 0 };',
     '    Items = @(',
@@ -627,7 +478,7 @@ Set-TestFile -Path (Join-Path $pluginScripts 'mcp-sync.ps1') -Content (@(
     '  } | ConvertTo-Json -Depth 5',
     '  return',
     '}',
-    '[pscustomobject]@{ Action=$Action; RepoRoot=$RepoRoot; HomeRoot=$HomeRoot; Platform=@($Platform); HermesProfile=$HermesProfile; Server=@($Server); BackupRoot=$BackupRoot; JsonPath=$JsonPath; Json=[bool]$Json; Apply=[bool]$Apply; SkipSecretScan=[bool]$SkipSecretScan } | ConvertTo-Json -Compress'
+    '[pscustomobject]@{ Action=$Action; RepoRoot=$RepoRoot; HomeRoot=$HomeRoot; Platform=@($Platform); Server=@($Server); BackupRoot=$BackupRoot; JsonPath=$JsonPath; Json=[bool]$Json; Apply=[bool]$Apply; SkipSecretScan=[bool]$SkipSecretScan } | ConvertTo-Json -Compress'
 ) -join "`n")
 
 Copy-Item -LiteralPath $entry -Destination $pluginEntry -Force
@@ -637,63 +488,23 @@ Assert ($mockResult.Code -eq 0 -and $mockResult.Out -notmatch 'Invoking script|C
 $mockJson = $null
 try { $mockJson = ConvertFrom-Json -InputObject $mockResult.Out } catch { $mockJson = $null }
 Assert ($null -ne $mockJson) 'mock stub status produces valid JSON'
-Assert ($mockJson.Config.Count -eq 3) 'mock stub config items merged correctly'
+Assert ($mockJson.Config.Count -eq 2) 'mock stub config items merged correctly'
 Assert ($mockJson.Antigravity.Name -eq 'ai-agent-dotfiles') 'mock stub Antigravity report merged correctly'
-Assert ($mockJson.Hermes.State -eq 'checked' -and $mockJson.Summary.Hermes.unchanged -eq 8) 'mock stub Hermes checked report merged correctly'
-Assert ($mockJson.HermesPlugins.State -eq 'checked' -and $mockJson.Summary.HermesPlugins.untracked -eq 2) 'mock stub HermesPlugins checked report merged correctly'
 Assert ($mockJson.Mcp.Summary.update -eq 1) 'mock stub MCP summary merged correctly'
-Assert ($mockJson.Summary.Config.'in-sync' -eq 2 -and $mockJson.Summary.Config.differs -eq 1) 'mock stub Config summary counted correctly'
+Assert ($mockJson.Summary.Config.'in-sync' -eq 1 -and $mockJson.Summary.Config.differs -eq 1) 'mock stub Config summary counted correctly'
 Assert ($mockJson.Summary.Antigravity -eq 'update' -and $mockJson.Antigravity.ApplyRequirement -eq 'build-with-current-agy-before-apply') 'mock stub Antigravity summary and build requirement matched'
 Assert ($mockJson.Summary.Mcp.update -eq 1 -and $mockJson.Summary.Mcp.unchanged -eq 1) 'mock stub Mcp summary matched'
 Assert ($mockJson.Skills.State -eq 'unavailable' -and $mockJson.Summary.Skills -eq 'unavailable' -and $null -eq $mockJson.Skills.Error) 'isolated stub without deploy-skills.ps1 reports Skills unavailable without failing status'
-
-# Verify -HermesProfile forwarding across Config, Mcp, Hermes, and HermesPlugins in status -Json
-$profStatusRes = Invoke-TestProcess -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'), '-HermesProfile', 'work', '-Json')
-$profStatusJson = $null
-try { $profStatusJson = ConvertFrom-Json -InputObject $profStatusRes.Out } catch { $profStatusJson = $null }
-$profHermesCfg = @($profStatusJson.Config | Where-Object { $_.Platform -eq 'Hermes' }) | Select-Object -First 1
-Assert ($profStatusRes.Code -eq 0 -and $null -ne $profStatusJson) 'status -HermesProfile work -Json exits 0 with valid JSON'
-Assert ($profHermesCfg.Detail -ceq 'mock-hermes:work' -and $profStatusJson.Mcp.HermesProfile -ceq 'work') 'status -HermesProfile forwards -HermesProfile to config-status and mcp-sync'
-Assert ($profStatusJson.Hermes.RequestedProfile -ceq 'work' -and $profStatusJson.Hermes.Profile -ceq 'work') 'status -HermesProfile forwards -Profile to hermes-skills'
-Assert ($profStatusJson.HermesPlugins.RequestedProfile -ceq 'work' -and $profStatusJson.HermesPlugins.Profile -ceq 'work') 'status -HermesProfile forwards -Profile to hermes-plugins'
 
 $mockHuman = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'))
 Assert ($mockHuman.Code -eq 0) 'mock stub human-readable status exits 0'
 Assert ($mockHuman.Out -match '=== Unified Status ===') 'mock stub human-readable contains header'
 Assert ($mockHuman.Out -match '\[Codex Live Skills\]') 'mock stub human-readable contains Codex Live Skills section'
-Assert ($mockHuman.Out -match '\[Hermes Skills\]' -and $mockHuman.Out -match 'unchanged=8') 'mock stub human-readable contains Hermes Skills section'
-Assert ($mockHuman.Out -match '\[Hermes Plugins\]' -and $mockHuman.Out -match 'untracked=2') 'mock stub human-readable contains Hermes Plugins section'
 Assert ($mockHuman.Out -match 'mock-block') 'mock stub human-readable contains config detail'
 Assert ($mockHuman.Out -match 'version-upgrade') 'mock stub human-readable contains antigravity plugin reason'
 Assert ($mockHuman.Out -match 'build with the current agy before Apply.*antigravity build.*deploy -DryRun') 'status renders actionable current-agy build guidance'
 Assert ($mockHuman.Out -match 'External: unity\s+action=unchanged') 'status displays a single external plugin'
 Assert ($mockHuman.Out -match 'mock-diff') 'mock stub human-readable contains mcp projection reason'
-
-$savedHermesStub = Get-Content -LiteralPath (Join-Path $pluginScripts 'hermes-skills.ps1') -Raw
-$savedHermesPluginsStub = Get-Content -LiteralPath (Join-Path $pluginScripts 'hermes-plugins.ps1') -Raw
-Set-TestFile -Path (Join-Path $pluginScripts 'hermes-skills.ps1') -Content (@(
-    'param([string]$Action,[string]$Profile,[string]$RepoRoot,[string]$HomeRoot,[string]$StateRoot,[switch]$Json)',
-    '[pscustomobject]@{ SchemaVersion=1; Action="Status"; State="not-installed"; Reason="hermes-home-missing"; Profile="default"; Category="ai-agent-dotfiles"; LiveRoot="%LOCALAPPDATA%/hermes/skills/ai-agent-dotfiles"; Summary=[pscustomobject]@{ install=0; update=0; unchanged=0; prune=0; unknown=0; blocked=0 } } | ConvertTo-Json -Depth 5 -Compress'
-) -join "`n")
-Set-TestFile -Path (Join-Path $pluginScripts 'hermes-plugins.ps1') -Content (@(
-    'param([string]$Action,[string]$Profile,[string]$RepoRoot,[string]$HomeRoot,[switch]$Json)',
-    '[pscustomobject]@{ SchemaVersion=1; Action="Status"; State="not-installed"; Reason="hermes-home-missing"; Profile="default"; PluginsRoot="%LOCALAPPDATA%/hermes/plugins"; Summary=[pscustomobject]@{ unchanged=0; missing=0; different=0; blocked=0; untracked=0 }; Items=@() } | ConvertTo-Json -Depth 5 -Compress'
-) -join "`n")
-$niStatus = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'), '-Json')
-$niJson = $niStatus.Out | ConvertFrom-Json
-Assert ($niStatus.Code -eq 0 -and $niJson.Hermes.State -eq 'not-installed' -and $niJson.Summary.Hermes -eq 'not-installed' -and $niJson.HermesPlugins.State -eq 'not-installed' -and $niJson.Summary.HermesPlugins -eq 'not-installed') 'mock stub Hermes and HermesPlugins not-installed exit 0 without error'
-$niHuman = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'))
-Assert ($niHuman.Code -eq 0 -and $niHuman.Out -match '\[Hermes Skills\]' -and $niHuman.Out -match '\[Hermes Plugins\]' -and $niHuman.Out -match 'not-installed') 'mock stub human-readable renders Hermes and HermesPlugins not-installed state'
-
-Set-TestFile -Path (Join-Path $pluginScripts 'hermes-plugins.ps1') -Content (@(
-    'param([string]$Action,[string]$Profile,[string]$RepoRoot,[string]$HomeRoot,[switch]$Json)',
-    '[pscustomobject]@{ SchemaVersion=1; Action="Status"; State="blocked"; Reason="hermes-non-default-active-profile"; Profile="default"; PluginsRoot="%LOCALAPPDATA%/hermes/plugins"; Summary=[pscustomobject]@{ unchanged=0; missing=0; different=0; blocked=0; untracked=0 }; Items=@() } | ConvertTo-Json -Depth 5 -Compress'
-) -join "`n")
-$blkHpStatus = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'), '-Json')
-$blkHpJson = $blkHpStatus.Out | ConvertFrom-Json
-Assert ($blkHpStatus.Code -eq 0 -and $blkHpJson.HermesPlugins.State -eq 'blocked' -and $blkHpJson.Summary.HermesPlugins -eq 'blocked') 'mock stub HermesPlugins blocked state exits 0 cleanly'
-Set-TestFile -Path (Join-Path $pluginScripts 'hermes-skills.ps1') -Content $savedHermesStub
-Set-TestFile -Path (Join-Path $pluginScripts 'hermes-plugins.ps1') -Content $savedHermesPluginsStub
 
 Set-TestFile -Path (Join-Path $pluginScripts 'antigravity-plugins.ps1') -Content ((Get-Content -LiteralPath (Join-Path $pluginScripts 'antigravity-plugins.ps1') -Raw) -replace 'ApplyRequirement = "build-with-current-agy-before-apply"', 'ApplyRequirement = "none"')
 $readyHuman = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'))
@@ -711,7 +522,7 @@ $scalarStatus = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status'
 $scalarJson = $null
 try { $scalarJson = ConvertFrom-Json -InputObject $scalarStatus.Out } catch { $scalarJson = $null }
 Assert ($scalarStatus.Code -ne 0 -and $null -ne $scalarJson -and $scalarJson.Environment.Reason -eq 'invalid-state' -and $scalarJson.Environment.Failed) 'scalar Codex ownership fails the aggregate status'
-Assert ($scalarJson.Summary.Config.'in-sync' -eq 2 -and $scalarJson.Summary.Antigravity -eq $mockJson.Summary.Antigravity -and $scalarJson.Summary.Mcp.update -eq 1) 'the state failure preserves the other sections'
+Assert ($scalarJson.Summary.Config.'in-sync' -eq 1 -and $scalarJson.Summary.Antigravity -eq $mockJson.Summary.Antigravity -and $scalarJson.Summary.Mcp.update -eq 1) 'the state failure preserves the other sections'
 $scalarHuman = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', $statusStateRoot)
 Assert ($scalarHuman.Code -ne 0 -and $scalarHuman.Out -match 'Deploy state read failed: invalid-state') 'human status explains the fixed failure reason'
 Assert ($scalarHuman.Out -match 'mock-block' -and $scalarHuman.Out -match 'mock-diff') 'human status keeps the other sections visible'
@@ -741,8 +552,8 @@ Assert ($fileRootStatus.Out -notmatch [regex]::Escape($fileStateRoot) -and $dirR
 $badRootArgs = @('status', '-RepoRoot', (Join-Path $work 'missing-repo'), '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'), '-Json')
 $badRoot = Invoke-ParserCase -Arguments $badRootArgs
 $failed = $badRoot.Out | ConvertFrom-Json
-Assert ($badRoot.Code -ne 0 -and $failed.Environment.Error -and $failed.Config.Error -and $failed.Antigravity.Error -and $failed.Hermes.Error -and $failed.HermesPlugins.Error -and $failed.Mcp.Error) 'bad RepoRoot returns nonzero and a parseable report of each unavailable section'
-Assert ($null -eq $failed.Summary.Config -and $null -eq $failed.Summary.Mcp -and $failed.Summary.Hermes -eq 'error' -and $failed.Summary.HermesPlugins -eq 'error') 'unavailable counts are distinct from a successful empty inventory'
+Assert ($badRoot.Code -ne 0 -and $failed.Environment.Error -and $failed.Config.Error -and $failed.Antigravity.Error -and $failed.Mcp.Error) 'bad RepoRoot returns nonzero and a parseable report of each unavailable section'
+Assert ($null -eq $failed.Summary.Config -and $null -eq $failed.Summary.Mcp) 'unavailable counts are distinct from a successful empty inventory'
 
 Set-TestFile -Path (Join-Path $pluginScripts 'config-status.ps1') -Content "Write-Output '[WARN] child warning [with brackets]'; Write-Output '[{""Platform"":""Codex"",""Item"":""AGENTS.md"",""Status"":""in-sync"",""Detail"":""warn-prefixed""}]'"
 $warnPrefixed = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('status', '-RepoRoot', $fixtureRepo, '-HomeRoot', $fakeHome, '-StateRoot', (Join-Path $work 'missing-state'), '-Json')
@@ -795,7 +606,7 @@ Set-TestFile -Path (Join-Path $skillsScripts 'config-status.ps1') -Content (@(
     'param([string] $RepoRoot, [string] $HomeRoot, [string[]] $Platform, [switch] $Json)',
     '@([pscustomobject]@{ Platform="Codex"; Item="AGENTS.md"; Status="in-sync"; Detail="mock-block" }) | ConvertTo-Json -Depth 5'
 ) -join "`n")
-foreach ($stubName in @('antigravity-plugins.ps1', 'hermes-skills.ps1', 'hermes-plugins.ps1', 'mcp-sync.ps1')) {
+foreach ($stubName in @('antigravity-plugins.ps1', 'mcp-sync.ps1')) {
     Copy-Item -LiteralPath (Join-Path $pluginScripts $stubName) -Destination (Join-Path $skillsScripts $stubName) -Force
 }
 $skillsEntry = Join-Path $skillsScripts 'agent-dotfiles.ps1'

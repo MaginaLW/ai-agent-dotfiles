@@ -53,10 +53,6 @@ ACTION_ZH_MAP = {
     "prune": "清理移除",
     "unknown": "未托管保留",
     "blocked": "受阻（不可写入）",
-    "not-installed": "未安装（忽略）",
-    "missing": "缺失",
-    "different": "存在差异",
-    "untracked": "未追踪（仅本机）",
 }
 
 
@@ -102,7 +98,7 @@ def categorize_repo_path(rel_path: str) -> str:
         return "scripts"
     if norm.startswith("dashboard/"):
         return "dashboard"
-    if norm == "AGENTS.md" or norm.startswith(("codex/", "antigravity/", "hermes/")):
+    if norm == "AGENTS.md" or norm.startswith("codex/") or norm.startswith("antigravity/"):
         return "rules"
     if (
         norm.startswith("harness-source/")
@@ -396,9 +392,6 @@ class SkillsCatalogCache:
         plugins_psd1 = repo_root / "harness-source" / "antigravity" / "plugins.psd1"
         plugins_token = _stat_token(plugins_psd1)
 
-        hermes_skills_psd1 = repo_root / "harness-source" / "hermes" / "skills.psd1"
-        hermes_skills_token = _stat_token(hermes_skills_psd1)
-
         skill_tokens: list[tuple[str, tuple[int, int] | None, list[tuple[str, tuple[int, int] | None, tuple[int, int] | None]]]] = []
         for scope in ("shared", "codex-only"):
             scope_dir = repo_root / "skills-source" / scope
@@ -410,7 +403,7 @@ class SkillsCatalogCache:
                     entries.append((item.name, _stat_token(item), _stat_token(item / "SKILL.md")))
             skill_tokens.append((scope, _stat_token(scope_dir), entries))
 
-        return (tuple(env_tokens), plugins_token, hermes_skills_token, tuple(skill_tokens))
+        return (tuple(env_tokens), plugins_token, tuple(skill_tokens))
 
     def get_or_collect(self, repo_root: Path, sanitizer: PathSanitizer) -> dict[str, Any]:
         fp = self.compute_fingerprint(repo_root)
@@ -462,20 +455,10 @@ def collect_skills_catalog_uncached(repo_root: Path, sanitizer: PathSanitizer) -
         except OSError:
             pass
 
-    hermes_shared_skills: set[str] = set()
-    hermes_skills_psd1 = repo_root / "harness-source" / "hermes" / "skills.psd1"
-    if hermes_skills_psd1.is_file() and not is_reparse_or_symlink(hermes_skills_psd1):
-        try:
-            h_text = hermes_skills_psd1.read_text(encoding="utf-8", errors="replace")
-            hermes_shared_skills = set(extract_psd1_array(h_text, r"\bSkills"))
-        except OSError:
-            pass
-
     skills: list[dict[str, Any]] = []
     shared_count = 0
     codex_only_count = 0
-    hermes_skills_count = 0
-    for scope, scope_zh in (("shared", "三端共享"), ("codex-only", "Codex 专用")):
+    for scope, scope_zh in (("shared", "双端共享"), ("codex-only", "Codex 专用")):
         scope_dir = repo_root / "skills-source" / scope
         if not scope_dir.is_dir() or is_reparse_or_symlink(scope_dir):
             continue
@@ -494,13 +477,10 @@ def collect_skills_catalog_uncached(repo_root: Path, sanitizer: PathSanitizer) -
             desc = fm.get("description", "")
             in_envs = [e["name"] for e in environments if name in env_skills_map.get(e["name"], set())]
             in_ag = scope == "shared" and name in ag_plugin_skills
-            in_hermes = scope == "shared" and name in hermes_shared_skills
             if scope == "shared":
                 shared_count += 1
             else:
                 codex_only_count += 1
-            if in_hermes:
-                hermes_skills_count += 1
             skills.append({
                 "name": name,
                 "scope": scope,
@@ -508,7 +488,6 @@ def collect_skills_catalog_uncached(repo_root: Path, sanitizer: PathSanitizer) -
                 "description": sanitizer.sanitize_str(desc),
                 "in_envs": in_envs,
                 "in_antigravity_plugin": in_ag,
-                "in_hermes_skills": in_hermes,
                 "path": f"skills-source/{scope}/{item.name}/SKILL.md",
             })
 
@@ -516,7 +495,6 @@ def collect_skills_catalog_uncached(repo_root: Path, sanitizer: PathSanitizer) -
         "total": len(skills),
         "shared_count": shared_count,
         "codex_only_count": codex_only_count,
-        "hermes_skills_count": hermes_skills_count,
         "environments": environments,
         "skills": skills,
     }
@@ -670,30 +648,29 @@ def collect_github_status(
     }
 
 
-def compute_sync_attention(level: str, summary: str, sanitizer: PathSanitizer) -> list[dict[str, Any]]:
-    """Build attention cards for one sync response, not the shared overview."""
-    if level not in ("warn", "error"):
-        return []
-    return [{
-        "level": level,
-        "title": "三端配置存在差异或异常" if level == "warn" else "三端状态检查报错",
-        "detail": sanitizer.sanitize_str(summary),
-        "action_type": "preview" if level == "warn" else "doctor",
-        "action_label": "前往同步预览" if level == "warn" else "运行健康体检",
-        "ai_prompt": sanitizer.sanitize_str(
-            f"请帮我分析 ai-agent-dotfiles 当前三端（Codex / Antigravity / Hermes）同步状态（{summary}），判断是否需要执行同步并给出最小安全操作。"
-        ),
-    }]
-
-
 def compute_attention(
     repo: dict[str, Any],
     status_doc: dict[str, Any],
+    sync_cached: dict[str, Any] | None,
     gh_cached: dict[str, Any] | None,
     sanitizer: PathSanitizer,
 ) -> list[dict[str, Any]]:
-    """Prioritize attention cards from CI failures, dirty workspace, and active tasks."""
+    """Prioritize actionable attention cards from sync drift, CI failures, dirty workspace, and active tasks."""
     cards: list[dict[str, Any]] = []
+
+    if sync_cached is not None:
+        lvl = sync_cached.get("summary_level")
+        if lvl in ("warn", "error"):
+            cards.append({
+                "level": lvl,
+                "title": "双端配置存在差异或异常" if lvl == "warn" else "双端状态检查报错",
+                "detail": sanitizer.sanitize_str(str(sync_cached.get("summary_zh") or "请先运行预览或体检排查。")),
+                "action_type": "preview" if lvl == "warn" else "doctor",
+                "action_label": "前往同步预览" if lvl == "warn" else "运行健康体检",
+                "ai_prompt": sanitizer.sanitize_str(
+                    f"请帮我分析 ai-agent-dotfiles 当前双端同步状态（{sync_cached.get('summary_zh', '')}），判断是否需要执行同步并给出最小安全操作。"
+                ),
+            })
 
     if gh_cached and gh_cached.get("available"):
         latest_by_branch: dict[str, dict[str, Any]] = {}
@@ -766,7 +743,7 @@ def compute_attention(
         cards.append({
             "level": "ok",
             "title": "一切正常，工作区干净",
-            "detail": "当前没有未提交改动或已知阻塞项，可按需刷新三端（Codex / Antigravity / Hermes）同步状态。",
+            "detail": "当前没有未提交改动或已知阻塞项，可按需刷新双端同步状态。",
             "action_type": "none",
             "action_label": "",
             "ai_prompt": "",

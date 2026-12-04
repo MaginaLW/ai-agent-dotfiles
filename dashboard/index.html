@@ -32,7 +32,7 @@
     <nav class="nav-strip" aria-label="控制台分区导航">
       <a href="#sec-attention">需要关注</a>
       <a href="#sec-progress">1. 开发进展监控</a>
-      <a href="#sec-sync">2. 三端同步与技能资产</a>
+      <a href="#sec-sync">2. 双端同步与技能资产</a>
       <a href="#sec-actions">3. 安全体检与受控操作</a>
       <a href="#sec-jobs">4. 执行记录与日志</a>
       <small id="lastUpdatedLabel" style="margin-left:auto"></small>
@@ -42,7 +42,7 @@
   <!-- 4 Color-coded KPI Light Cards -->
   <section class="kpi-grid" aria-label="核心状态指标">
     <div id="kpiSync" class="kpi-card">
-      <div class="bar"><strong>三端同步状态</strong><span id="kpiSyncBadge" class="badge">加载中</span></div>
+      <div class="bar"><strong>双端同步状态</strong><span id="kpiSyncBadge" class="badge">加载中</span></div>
       <div id="kpiSyncValue" class="kpi-value">--</div>
       <small id="kpiSyncSub">等待查询同步状态…</small>
     </div>
@@ -70,7 +70,7 @@
         <h2>现在需要你关注</h2>
         <span id="attentionCount" class="badge">0 项</span>
       </div>
-      <small>优先汇总工作区改动、待办、三端（Codex / Antigravity / Hermes）漂移与 CI 异常</small>
+      <small>优先汇总工作区改动、待办、双端漂移与 CI 异常</small>
     </div>
     <div id="attentionList" class="attention-list"></div>
   </section>
@@ -140,11 +140,11 @@
     </div>
   </section>
 
-  <!-- Section 2: Three-Platform Sync & Assets -->
+  <!-- Section 2: Dual-Platform Sync & Assets -->
   <section id="sec-sync" class="panel stack">
     <div class="bar">
       <div class="row">
-        <h2>2. 三端同步与资产总览（Codex / Antigravity / Hermes）</h2>
+        <h2>2. 双端同步与资产总览（Codex &amp; Antigravity）</h2>
         <span id="syncSummaryBadge" class="badge">加载中</span>
       </div>
       <div class="row">
@@ -166,11 +166,10 @@
       </div>
       <div id="skillFilterPills" class="row" role="group" aria-label="技能筛选">
         <button type="button" class="sm" data-filter="all" aria-pressed="true">全部</button>
-        <button type="button" class="sm" data-filter="shared" aria-pressed="false">三端共享</button>
+        <button type="button" class="sm" data-filter="shared" aria-pressed="false">双端共享</button>
         <button type="button" class="sm" data-filter="codex-only" aria-pressed="false">Codex 专用</button>
         <button type="button" class="sm" data-filter="work" aria-pressed="false">work 日常</button>
         <button type="button" class="sm" data-filter="antigravity" aria-pressed="false">Antigravity 插件</button>
-        <button type="button" class="sm" data-filter="hermes" aria-pressed="false">Hermes 共享技能</button>
       </div>
       <div id="skillsGrid" class="skills-grid"></div>
     </div>
@@ -211,10 +210,10 @@
         </div>
       </div>
 
-      <!-- Three-Platform Sync Preview -->
+      <!-- Dual-Platform Sync Preview -->
       <div class="subpanel stack">
         <div class="bar">
-          <h3>三端同步区（Codex / Antigravity / Hermes，强制先预览后执行）</h3>
+          <h3>双端同步区（强制先预览后执行）</h3>
           <label class="row" style="gap:6px">
             <small>环境</small>
             <select id="syncEnvSelect" aria-label="选择 Codex 环境">
@@ -229,8 +228,6 @@
           <button type="button" class="js-preview-btn" data-target="codex-skills">预览 Codex 仅技能同步</button>
           <button type="button" class="js-preview-btn" data-target="antigravity-config">预览 Antigravity 全局规则同步</button>
           <button type="button" class="js-preview-btn" data-target="antigravity-plugin">预览 Antigravity 插件部署</button>
-          <button type="button" class="js-preview-btn" data-target="hermes-config">预览 Hermes SOUL.md 规则同步</button>
-          <button type="button" class="js-preview-btn" data-target="hermes-skills">预览 Hermes 共享技能同步</button>
           <button type="button" class="js-preview-btn" data-target="mcp">预览受管 MCP 同步</button>
         </div>
         <div class="notice">

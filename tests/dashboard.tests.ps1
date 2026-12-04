@@ -183,9 +183,6 @@ try {
     $postNoToken = Invoke-WebRequest -Uri "$baseUrl/api/actions/run" -Method Post -ContentType 'application/json' -Body '{"action":"doctor"}' -SkipHttpErrorCheck -TimeoutSec 5
     Assert-TestCondition ($postNoToken.StatusCode -eq 403) 'POST /api/actions/run without X-Dashboard-Token is rejected with HTTP 403'
 
-    $badHermesProfile = Invoke-WebRequest -Uri "$baseUrl/api/sync-status?hermes_profile=hermes" -Method Get -SkipHttpErrorCheck -TimeoutSec 5
-    Assert-TestCondition ($badHermesProfile.StatusCode -eq 400) 'GET /api/sync-status rejects reserved hermes_profile with HTTP 400'
-
     $reuseRes = Invoke-TestProcess -ScriptPath $dashboardScript -Arguments @('-RepoRoot', $fixtureRepo, '-NoBrowser', '-Offline', '-HomeRoot', $fakeHome, '-StateRoot', $fakeState)
     Assert-TestCondition ($reuseRes.Code -eq 0) 'scripts/dashboard.ps1 --reuse exits 0 against running server'
     $reuseJson = $null

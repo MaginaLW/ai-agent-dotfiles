@@ -23,7 +23,6 @@
 param(
     [string] $RepoRoot = (Join-Path $PSScriptRoot '..'),
     [string] $HomeRoot = [Environment]::GetFolderPath('UserProfile'),
-    [string] $HermesProfile,
     [switch] $SkipSecretsScan
 )
 
@@ -47,12 +46,7 @@ function Test-RequiredPath([string] $RelativePath, [ValidateSet('Leaf', 'Contain
 
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
-. (Join-Path $PSScriptRoot 'hermes-common.ps1')
 if ([string]::IsNullOrWhiteSpace($HomeRoot)) { throw 'The user home directory could not be determined; pass -HomeRoot.' }
-$hermesProfileExplicit = $PSBoundParameters.ContainsKey('HermesProfile')
-if ($hermesProfileExplicit) {
-    Assert-HermesProfileSelector -Profile $HermesProfile
-}
 Write-Host 'ai-agent-dotfiles doctor (read-only)' -ForegroundColor White
 
 Write-Section 'Environment'
@@ -71,9 +65,6 @@ Write-Section 'Required scripts'
 $requiredScripts = @(
     'agent-dotfiles',
     'antigravity-plugins',
-    'hermes-common',
-    'hermes-skills',
-    'hermes-plugins',
     'mcp-sync',
     'config-status',
     'config-pull',
@@ -114,87 +105,6 @@ foreach ($candidate in @(
     else { Add-DoctorResult PASS "$($candidate.Label) root entry detected with no content traversal: preserved-required." }
 }
 if (-not $systemFound) { Add-DoctorResult INFO 'No Codex .system directory was detected.' }
-
-Write-Section 'Hermes live root'
-$hermesCtx = Resolve-HermesProfileContext -HomeRoot $HomeRoot -Profile $HermesProfile -ExplicitProfile:$hermesProfileExplicit
-if ($hermesCtx.State -ceq 'not-installed') {
-    if ($hermesCtx.Reason -ceq 'hermes-profile-not-found') {
-        Add-DoctorResult WARN "Hermes profile '$($hermesCtx.Profile)' not found (hermes-profile-not-found)."
-    }
-    else {
-        Add-DoctorResult INFO 'Hermes default home not found (not installed).'
-    }
-}
-elseif ($hermesCtx.State -ceq 'blocked') {
-    $blockMsg = switch -Exact ($hermesCtx.Reason) {
-        'hermes-data-dir-suffix-unsupported' { 'HERMES_DATA_DIR_SUFFIX is set; Hermes sync requires the default %LOCALAPPDATA%/hermes root.' }
-        'hermes-home-override-unsupported'   { 'HERMES_HOME overrides the default Hermes root; Hermes sync requires the default %LOCALAPPDATA%/hermes root.' }
-        'reparse-point-refused' {
-            if ($hermesCtx.IsDefault) { 'Hermes default home or an ancestor is a reparse point; Hermes sync refuses it.' }
-            else { "Hermes profile '$($hermesCtx.Profile)' path or an ancestor is a reparse point; Hermes sync refuses it." }
-        }
-        'hermes-home-not-directory'          { 'Hermes default home path is occupied by a file, not a directory.' }
-        'hermes-active-profile-reparse'      { 'Hermes active_profile is a reparse point; Hermes sync refuses it.' }
-        'hermes-active-profile-invalid'      { 'Hermes active_profile is invalid or unreadable; Hermes sync refuses it.' }
-        'hermes-non-default-active-profile' {
-            if ($hermesCtx.ActiveProfile) { "Hermes active_profile is set to '$($hermesCtx.ActiveProfile)' (non-default); pass -HermesProfile to target a profile explicitly." }
-            else { 'Hermes active_profile is not set to default; Hermes sync targets only the default profile unless -HermesProfile is given.' }
-        }
-        'hermes-profiles-dir-not-directory'  { 'Hermes profiles path is occupied by a file, not a directory.' }
-        'hermes-deleted-dir-not-directory'   { 'Hermes profiles/.deleted path is occupied by a file, not a directory.' }
-        'hermes-profile-deleted'             { "Hermes profile '$($hermesCtx.Profile)' has a deletion tombstone (hermes-profile-deleted); Hermes sync refuses it." }
-        'hermes-profile-not-directory'       { "Hermes profile '$($hermesCtx.Profile)' path is occupied by a file, not a directory." }
-        'hermes-profile-no-identity'         { "Hermes profile '$($hermesCtx.Profile)' lacks required identity markers (hermes-profile-no-identity); Hermes sync refuses it." }
-        default                              { "Hermes live root is blocked ($($hermesCtx.Reason))." }
-    }
-    Add-DoctorResult WARN $blockMsg
-}
-else {
-    $hermesSkillsOk = $true
-    $hermesSkillsRoot = Join-Path $hermesCtx.ProfileRoot 'skills'
-    $hermesSkillsItem = Get-Item -LiteralPath $hermesSkillsRoot -Force -ErrorAction SilentlyContinue
-    if ($null -ne $hermesSkillsItem) {
-        if ($hermesSkillsItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            Add-DoctorResult WARN 'Hermes skills directory is a reparse point; Hermes sync refuses it.'
-            $hermesSkillsOk = $false
-        }
-        elseif (-not $hermesSkillsItem.PSIsContainer) {
-            Add-DoctorResult WARN 'Hermes skills path is occupied by a file, not a directory.'
-            $hermesSkillsOk = $false
-        }
-    }
-    $hermesCategoryRoot = Join-Path $hermesSkillsRoot 'ai-agent-dotfiles'
-    if ($hermesSkillsOk) {
-        $hermesCategoryItem = Get-Item -LiteralPath $hermesCategoryRoot -Force -ErrorAction SilentlyContinue
-        if ($null -ne $hermesCategoryItem) {
-            if ($hermesCategoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                Add-DoctorResult WARN 'Hermes skills/ai-agent-dotfiles entry is a reparse point; Hermes sync refuses it.'
-                $hermesSkillsOk = $false
-            }
-            elseif (-not $hermesCategoryItem.PSIsContainer) {
-                Add-DoctorResult WARN 'Hermes skills/ai-agent-dotfiles path is occupied by a file, not a directory.'
-                $hermesSkillsOk = $false
-            }
-            else {
-                Add-DoctorResult PASS 'Hermes managed skills root skills/ai-agent-dotfiles exists.'
-            }
-        }
-        else {
-            Add-DoctorResult INFO 'Hermes managed skills root skills/ai-agent-dotfiles not created yet.'
-        }
-    }
-    if ($hermesSkillsOk) {
-        if ($hermesCtx.IsDefault) {
-            Add-DoctorResult PASS 'Hermes live root: %LOCALAPPDATA%/hermes (default profile).'
-        }
-        else {
-            Add-DoctorResult PASS "Hermes live root: $($hermesCtx.RelativeRootLabel) (profile '$($hermesCtx.Profile)')."
-        }
-    }
-    if (@($hermesCtx.AvailableProfiles).Count -gt 1) {
-        Add-DoctorResult INFO "Hermes installed profiles: $($hermesCtx.AvailableProfiles -join ', ')."
-    }
-}
 
 Write-Section 'Secret scanning'
 $lockPath = Join-Path $RepoRoot 'tools\gitleaks\gitleaks.lock.json'

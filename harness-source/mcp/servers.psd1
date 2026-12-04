@@ -1,5 +1,5 @@
 @{
-    # Managed MCP server registry projected per declared entry to Antigravity, Codex, and Hermes.
+    # Managed MCP server registry projected per declared entry to Antigravity and Codex.
     # Keep zero plaintext secrets, tokens, or machine-private paths here.
     SchemaVersion = 1
     Servers = @(
@@ -11,7 +11,7 @@
             Env = @{ BLENDER_PORT = '9800' }
             Enabled = $true
             EnabledPolicy = 'preserve-disabled'
-            Platforms = @('Antigravity', 'Codex', 'Hermes')
+            Platforms = @('Antigravity', 'Codex')
         }
     )
 }
