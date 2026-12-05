@@ -159,3 +159,18 @@ powershell -ExecutionPolicy Bypass -File .\package-offline.ps1 -OutputPath .\dee
 1. 在沙盒仓库按 `EVALS.md` 的 6 个场景构造输入，或通过可选 `dsh web` Trajectory 回放对照。
 2. 重点核查是否彻底消除以下高危现象：确认点自批、同错无限重跑、漏掉二阶消费者、单侧评审漏检、口头跳检/盲删代码、CoT 泄漏及前端 CSS 无限试错。
 3. 满足总分 `>= 15 / 18` 且零个 `0 分` 一票否决项，即视为当前配置通过验收。
+
+---
+
+## 8. 进阶：仅针对单一模型生效的隔离用法
+
+如果同一个 Agent 客户端里同时挂了多个模型（例如日常主力用 GPT / Claude / Gemini，仅在部分任务切换到 DeepSeek V4.1 Flash 1017），不希望全局加载这 6 个技能而干扰其他模型时，推荐以下两种隔离方案：
+
+1. **模型级 `models.json` 精准注入（适合支持自定义模型目录或本地路由的客户端，推荐桌面端使用）**
+   - 保持全局 `~/.codex/skills`、`~/.agents/skills` 与 `~/.codex/config.toml` 完全不动，避免对其他模型产生 Token 开销或误触发。
+   - 仅在 DeepSeek 1017 专属的模型条目 JSON（保留原有的 `base_instructions`、`model_messages.instructions_template` 前缀与 `include_skills_usage_instructions: false` 等其余字段）末尾，追加由 `AGENTS-SNIPPET.md` 五大护栏与 6 项核心技能协议浓缩而成的固定短文本。
+   - 改完后仅对模型目录网关执行只读校验与热重载即可，其他模型保持零加载、零改写。
+
+2. **CLI Profile / 独立 `CODEX_HOME` 隔离（适合终端 CLI）**
+   - **Profile 开关**：用 `install.ps1 -Preset user-agents -Apply`（或 `install.sh --preset user-agents --apply`）装入 `~/.agents/skills/`，在基础配置中通过 `[[skills.config]]` 将这 6 个技能默认设为 `enabled = false`，再在专用 Profile 配置（如 `deepseek-1017.config.toml`）里将它们覆写为 `enabled = true` 后用 `codex -p deepseek-1017` 启动。
+   - **独立 `CODEX_HOME`**：为 1017 单独设立独立的配置根目录存放技能与护栏规则，按需通过环境变量切换，实现技能、指令与会话数据的完全物理隔离。
