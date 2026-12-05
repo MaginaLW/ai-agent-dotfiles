@@ -12,6 +12,13 @@ Choose each task's review tier explicitly in `plan.json` (especially on fan-in j
 
 When releasing multi-file `swarm-delivery-manifest/v1` submissions, pass `--verify-root REPO_ROOT [--strict-verify]` on `run.py publish ... release` to catch any post-submit file drift before closing the task.
 
+## Review convergence, rework bounds, and outbox hygiene
+
+- **Board `--artifact` rule:** `{approve|changes}` `--artifact` MUST be the submitted deliverable/receipt matching the submission's SHA-256 `version`, never a newly written review report JSON (cite any separate review report path in `--text`).
+- **Re-review convergence (`r2+`):** Focus re-reviews on verifying prior blockers and real regressions on changed behavior; do not invent new synthetic contradictory mocks outside the contract each round. Record non-blocking or low-impact edge items under `Non-blocking advisories`.
+- **2-round rework cap:** If a task receives `changes` twice (heading into `v3`) without converging, stop automatic rework loops and escalate to Lead to adjudicate scope, split the task, or record advisories; avoid multi-round `followup_task` loops on heavy (>300K) contexts (spawn a fresh `fork_turns: "none"` worker with concise blocker context if re-scoped).
+- **Outbox hygiene:** Keep actor outboxes (`members/<actor>/`) limited to board event JSONs and explicit delivery/review artifacts; do not leave temporary probe scripts (`probe_*.js`) or dumps in actor outboxes.
+
 ## Before releasing a plan
 
 Start at the requested observable result. For each requirement, identify its producing task, its consuming task or user, the actual interface between them, and the verification that would catch a broken link. Check that a worker has the needed inputs before its task becomes ready. For example, if an exporter and an importer both expect the other team to define quoting rules, give the format decision an owner and make both tasks depend on its release. Check scope against the user’s constraints, including deferred decisions.

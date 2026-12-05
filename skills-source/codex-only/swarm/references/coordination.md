@@ -37,7 +37,8 @@ python -B SWARM/scripts/run.py audit --plan plan.json --manifest MANIFEST --root
 
 - Run `waves.py` + `run.py status --compact` whenever a worker submits or finishes.
 - Run `run.py audit` at wave boundaries to detect `blockedOrUnstarted` edits, `undeclared` working-tree modifications, or `swarm-delivery-manifest/v1` receipt drift.
-- Use `run.py brief --ready` to generate compact implementer/reviewer briefs, and **paste each task's `Workdir`, `Submit command`, and `Hygiene` lines verbatim** into the worker prompt (never paraphrase as "use the brief command").
+- Use `run.py brief --ready` (or `--task T --role reviewer`) to generate compact implementer/reviewer briefs, and **paste each task's `Workdir`, `Submit/Review commands`, and `Hygiene` lines verbatim** into the worker prompt (never paraphrase as "use the brief command").
+- `brief --role reviewer` auto-resolves the submitted artifact by SHA-256 across `--receipt-dir`, `run/receipts/`, and the owner's outbox (never expect `--receipt-dir <reviewer-outbox>` to point to the owner's receipt).
 
 ## Post, deliver, and receive
 
@@ -70,8 +71,10 @@ python -B SWARM/scripts/run.py pack --task build --root REPO_ROOT --out RECEIPT.
 python -B SWARM/scripts/run.py publish --manifest MANIFEST submit --task build --id build-v1 --files PATH [PATH ...] --root REPO_ROOT --receipt-out RECEIPT.json [--plan plan.json] [--check "CMD -> RESULT"] --text "Evidence from normal entry point" [--input UP=SHA]
 
 # Writable peer reviewer outbox:
-python -B SWARM/scripts/run.py publish --manifest MANIFEST {approve|changes} --task build --id build-r1 --submission A/submit/build-v1 --artifact FILE --text "Independently repeated the check"
+python -B SWARM/scripts/run.py publish --manifest MANIFEST {approve|changes} --task build --id build-r1 --submission A/submit/build-v1 --artifact SUBMITTED_FILE --text "Independently repeated the check"
 ```
+
+On `{approve|changes}`, `--artifact SUBMITTED_FILE` must be the submitted deliverable or receipt matching the submission's SHA-256 `version` (not a separate review report JSON; cite any separate report path in `--text`). Keep temporary probe scripts (`probe_*.js`) and dumps outside `members/` so actor outboxes contain only board event JSONs and explicit delivery/review artifacts.
 
 | Type | Author and meaning |
 | --- | --- |
