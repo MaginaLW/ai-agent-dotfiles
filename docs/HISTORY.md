@@ -2,6 +2,12 @@
 
 Removed code and docs stay in Git history. This page says where to find them.
 
+## Deployment receipts and read-only history (2026-12-06)
+
+- Added schema-1 deployment receipts under `<StateRoot>/history/` for skills-only and combined Apply: timestamp, repository HEAD, environment, plan counts/items, relative skill backup, stage results, and sanitized errors. `history [-Json] [-Limit] [-Receipt]` and Dashboard `GET /api/deploy-history` are read-only; receipts never authorize restore, retry, prune, or live writes.
+- Landing commit `7a736fc` on `main`; no feature branch or PR was required. Local verification: full `run-tests.ps1` `18` suites / `0` failed, targeted deploy/dashboard/CLI suites pass, `doctor` `PASS=28 WARN=0 FAIL=0`, `scan-secrets` clean, PowerShell syntax `69` files, Dashboard `-Check -Offline`, and `git diff --check` clean.
+- Boundary: no live Apply or real receipt was produced; receipt retention/rotation and restore workflows remain unimplemented.
+
 ## Hermes platform retirement (2026-12-05)
 
 - Retired Hermes Agent support and returned the repository to dual-host (`Codex / Antigravity`) scope: removed `hermes/`, `harness-source/hermes/`, `scripts/hermes-*.ps1`, `tests/hermes-*.tests.ps1`, `tests/dashboard_hermes_profile.test.cjs`, Hermes `manifests/whitelist.psd1` / `harness-source/mcp/servers.psd1` targets, Hermes `config-sync` / `mcp-sync` / `doctor` / `agent-dotfiles` branches, and Dashboard Hermes views/controls, while adding `hermes` to `tests/repository-policy.tests.ps1` retired-platform guards. Prior Hermes Phase 1–2 records remain in Git history (`238179f` is the last commit on `main` prior to removal) and the entries below.
