@@ -264,6 +264,32 @@ try {
     }
 
     # -------------------------------------------------------------------------
+    # 8b. Windows PowerShell 5.1 smoke check (without -PackRoot)
+    # -------------------------------------------------------------------------
+    Write-Host '[8b. Windows PowerShell 5.1 smoke check]'
+    $ps51Cmd = Get-Command powershell.exe -ErrorAction SilentlyContinue
+    if ($null -eq $ps51Cmd) {
+        Write-Host '  SKIP  powershell.exe not found on PATH; skipping PowerShell 5.1 smoke check'
+    }
+    else {
+        $ps51Target = Join-Path $work 'ps51-target'
+        $ps51DryOut = @(& $ps51Cmd.Source -NoProfile -ExecutionPolicy Bypass -File $InstallPs1 -Target $ps51Target 2>&1)
+        Assert-TestCondition ($LASTEXITCODE -eq 0) "powershell.exe install.ps1 DryRun (no -PackRoot) exits 0 ($($ps51DryOut -join ' '))"
+        Assert-TestCondition (-not (Test-Path -LiteralPath $ps51Target)) 'powershell.exe install.ps1 DryRun writes nothing'
+
+        $ps51ApplyOut = @(& $ps51Cmd.Source -NoProfile -ExecutionPolicy Bypass -File $InstallPs1 -Target $ps51Target -Apply 2>&1)
+        Assert-TestCondition ($LASTEXITCODE -eq 0) "powershell.exe install.ps1 -Apply (no -PackRoot) exits 0 ($($ps51ApplyOut -join ' '))"
+        foreach ($skill in $CanonicalSkills) {
+            Assert-TestCondition (Test-Path -LiteralPath (Join-Path (Join-Path $ps51Target $skill) 'SKILL.md') -PathType Leaf) "powershell.exe installed $skill"
+        }
+
+        $ps51Zip = Join-Path $work 'ps51-offline.zip'
+        $ps51PkgOut = @(& $ps51Cmd.Source -NoProfile -ExecutionPolicy Bypass -File $PackagePs1 -OutputPath $ps51Zip 2>&1)
+        Assert-TestCondition ($LASTEXITCODE -eq 0) "powershell.exe package-offline.ps1 (no -PackRoot) exits 0 ($($ps51PkgOut -join ' '))"
+        Assert-TestCondition (Test-Path -LiteralPath $ps51Zip -PathType Leaf) 'powershell.exe package-offline.ps1 created archive'
+    }
+
+    # -------------------------------------------------------------------------
     # 9. Policy isolation
     # -------------------------------------------------------------------------
     Write-Host '[9. Policy isolation]'

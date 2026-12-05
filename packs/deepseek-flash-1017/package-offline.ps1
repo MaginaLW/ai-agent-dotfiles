@@ -9,7 +9,7 @@
 [CmdletBinding()]
 param(
     [string] $OutputPath,
-    [string] $PackRoot = $PSScriptRoot,
+    [string] $PackRoot,
     [switch] $Force
 )
 
@@ -82,6 +82,16 @@ function Test-IsExcludedRelativePath {
         return $true
     }
     return $false
+}
+
+if ([string]::IsNullOrWhiteSpace($PackRoot)) {
+    $PackRoot = $PSScriptRoot
+}
+if ([string]::IsNullOrWhiteSpace($PackRoot)) {
+    $PackRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+if ([string]::IsNullOrWhiteSpace($PackRoot)) {
+    throw 'Unable to determine PackRoot; pass -PackRoot explicitly.'
 }
 
 $packFull = Get-ResolvedFullPath -RawPath $PackRoot

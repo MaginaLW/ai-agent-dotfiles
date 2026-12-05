@@ -11,7 +11,7 @@ param(
     [string] $Target,
     [string] $Preset,
     [switch] $Apply,
-    [string] $PackRoot = $PSScriptRoot
+    [string] $PackRoot
 )
 
 Set-StrictMode -Version Latest
@@ -152,6 +152,16 @@ if (Test-Path -LiteralPath $targetFull) {
     if (-not $targetItem.PSIsContainer) {
         throw "Target path exists as a file, not a directory: $targetFull"
     }
+}
+
+if ([string]::IsNullOrWhiteSpace($PackRoot)) {
+    $PackRoot = $PSScriptRoot
+}
+if ([string]::IsNullOrWhiteSpace($PackRoot)) {
+    $PackRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+if ([string]::IsNullOrWhiteSpace($PackRoot)) {
+    throw 'Unable to determine PackRoot; pass -PackRoot explicitly.'
 }
 
 $packFull = Get-ResolvedFullPath -RawPath $PackRoot
