@@ -335,6 +335,74 @@ class DashboardServerTests(unittest.TestCase):
             ts = json.loads(raw_ts.decode("utf-8"))
             self.assertEqual(ts["total_timeout_sec"], 130)
 
+
+    def test_deploy_history_read_only_and_sanitized(self) -> None:
+        history_dir = self.state_root / "history"
+        history_dir.mkdir()
+        newer = {
+            "SchemaVersion": 1,
+            "ReceiptId": "20261205T010000000Z-aaaaaaaa",
+            "Mode": "combined",
+            "Status": "partial",
+            "StartedAt": "2026-12-05T01:00:00Z",
+            "FinishedAt": "2026-12-05T01:01:00Z",
+            "RepoHead": "a" * 40,
+            "Environment": "work",
+            "PreviousEnvironment": "work",
+            "LiveRoot": "~/.codex/skills",
+            "Skills": {
+                "Status": "success",
+                "Summary": {"install": 1, "update": 0, "unchanged": 2, "prune": 0, "unknown": 0},
+                "Items": [{"Platform": "Codex", "Name": "git-review", "Action": "install"}],
+                "BackupRelative": "skill-backups/one",
+                "Error": None,
+            },
+            "Config": {
+                "Status": "failed",
+                "BackupRoot": "~/.ai-agent-dotfiles-backups",
+                "Error": f"config lock at {self.state_root}",
+            },
+            "Error": f"config lock at {self.state_root}",
+        }
+        older = {
+            "SchemaVersion": 1,
+            "ReceiptId": "20261205T000000000Z-bbbbbbbb",
+            "Mode": "skills",
+            "Status": "success",
+            "StartedAt": "2026-12-05T00:00:00Z",
+            "FinishedAt": "2026-12-05T00:01:00Z",
+            "RepoHead": "b" * 40,
+            "Environment": "work",
+            "PreviousEnvironment": "minimal",
+            "LiveRoot": "~/.codex/skills",
+            "Skills": {
+                "Status": "success",
+                "Summary": {"install": 0, "update": 0, "unchanged": 3, "prune": 0, "unknown": 0},
+                "Items": [],
+                "BackupRelative": None,
+                "Error": None,
+            },
+            "Config": None,
+            "Error": None,
+        }
+        (history_dir / f"{newer['ReceiptId']}.json").write_text(json.dumps(newer), encoding="utf-8")
+        (history_dir / f"{older['ReceiptId']}.json").write_text(json.dumps(older), encoding="utf-8")
+        (history_dir / "broken.json").write_text("{not-json", encoding="utf-8")
+
+        with self._running_server() as (_server, _app, port):
+            status, _headers, raw = self._request(port, "GET", "/api/deploy-history")
+            self.assertEqual(status, 200)
+            payload = json.loads(raw.decode("utf-8"))
+            self.assertTrue(payload["available"])
+            self.assertEqual(payload["count"], 2)
+            self.assertEqual(payload["invalid_count"], 1)
+            self.assertEqual(
+                [r["ReceiptId"] for r in payload["receipts"]],
+                [newer["ReceiptId"], older["ReceiptId"]],
+            )
+            self.assertNotIn(os.fspath(self.state_root), raw.decode("utf-8"))
+            self.assertIn("<state>", payload["receipts"][0]["Error"])
+            self.assertEqual(payload["receipts"][0]["Skills"]["BackupRelative"], "skill-backups/one")
     def test_github_offline_and_sync_status_sanitized(self) -> None:
         with self._running_server(offline=True) as (_server, _app, port):
             st_g, _, raw_g = self._request(port, "GET", "/api/github")
@@ -1112,6 +1180,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("visibilityState", js_text)
         self.assertIn("shouldRenderSection", js_text)
         self.assertIn("sync.skills", js_text)
+        self.assertIn("/api/deploy-history", js_text)
+        self.assertIn("refreshDeployHistory", js_text)
+        self.assertIn("部署历史", html_text)
         self.assertNotIn("preview.can_apply === false && job.exit_code === 0", js_text)
 
         retired_pattern = re.compile(r"\b(claude|openclaw|opencode|reasonix|zcode)\b", re.IGNORECASE)

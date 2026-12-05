@@ -83,6 +83,7 @@ config 或部署状态；skills 预检完成的 build/scan 在紧接的 skills A
 - 每台机器上次部署的环境和技能记录在 `%LOCALAPPDATA%\ai-agent-dotfiles.deploy\deployed-skills.json`。旧记录中的已退役平台键（Claude、Zcode、Reasonix）会被忽略，本机已有对应目录由用户管理。
   没有该文件时，首次运行只会清理显式 `-Retire` 的目录。已有记录不可读或结构无效时，部署会在生成计划前停止。旧记录可缺少环境名，其 `Codex` 字段必须是技能名称数组。Apply 先在状态目录写入唯一临时文件，写完后替换正式状态；
   写入或替换失败且正式文件未被外部改动时保留旧状态，但此前成功的 live 操作不会因此回滚。
+- 每次 Apply 在 `<StateRoot>\history\` 写入一条追加式 JSON 回执，记录时间、仓库 HEAD、环境、逐项技能动作、备份相对位置及阶段结果；联合部署还会记录 skills/config 两阶段状态，config 失败时标为 `partial`。回执只作审计证据，不授权恢复或重试；用 `agent-dotfiles.ps1 history [-Json]` 只读查看，Dashboard 的“部署历史”卡片展示最近记录。
 
 ```powershell
 Set-Location '<repo-root>'
@@ -419,6 +420,7 @@ pwsh -NoProfile -File scripts/deploy-skills.ps1 -Environment full
 ```text
 help                         显示用法
 status                       -> 统一只读状态汇总（环境、Codex Live Skills、config、antigravity、mcp）[-Json]
+history                      -> 只读列出 <StateRoot>/history 下的部署回执 [-Json] [-Limit] [-Receipt <id>]
 dashboard                    -> scripts/dashboard.ps1（启动或复用本地中文监控台）
 doctor                       -> scripts/doctor.ps1
 build                        -> scripts/build-skills.ps1
@@ -434,14 +436,14 @@ mcp status | deploy          -> scripts/mcp-sync.ps1 -Action <action>
 ```
 
 用 `pwsh -NoProfile -File scripts/agent-dotfiles.ps1 help` 查看命令概览。
-用 `help config` 或 `config help` 查看分组帮助；`status`、`dashboard`、`env`、`profile`、`skills`、`antigravity`、`mcp` 支持相同拼法。
+用 `help config` 或 `config help` 查看分组帮助；`status`、`history`、`dashboard`、`env`、`profile`、`skills`、`antigravity`、`mcp` 支持相同拼法。
 帮助说明操作方向、写入范围和常用示例，不执行子脚本。`config push` 仅捕获本机配置到仓库，不是 Git push。
 
 doctor 的 WARN 和退出码保持原有语义，摘要另列已检测到的 `Deploy blockers`。
 Codex 的两个 live 根同时存在时会阻塞部署。对于缺少平台根目录、dirty tree 或跳过 secret scan 等提醒，按各项提示判断。
 `none detected by these checks` 也不表示部署已通过预检，仍须审查 dry-run。
 
-只读命令：`status`、`doctor`、`scan`、不带 `-JsonPath` 的 `env list`、`config status`、`profile status`、`antigravity status`、`mcp status`。`build` 与 `profile build`
+只读命令：`status`、`history`、`doctor`、`scan`、不带 `-JsonPath` 的 `env list`、`config status`、`profile status`、`antigravity status`、`mcp status`。`build` 与 `profile build`
 只生成可重建输出；`env list -JsonPath`、`antigravity` 与 `mcp` 传入 `-JsonPath` 还会写入指定的报告文件。会写 live home、`skills-source/` 或项目目标的命令（`sync`、`env deploy`、`config pull/push`、
 `profile apply`、`skills promote`、`antigravity deploy`、`mcp deploy`）要求显式 `-DryRun` 或 `-Apply`，统一入口不会自动补 `-Apply`。
 `sync` 与 `env deploy` 都串行执行 skills 和 config；两阶段不原子。直接运行低层脚本可只执行单个阶段。
@@ -572,6 +574,7 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 dashboard -Check
 
 - **开发进展监控**：按中文分类汇总当前工作区改动与按需 Diff、读取 `STATUS.md` 待办与 `status/active/` 进行中任务、展示近期提交与 GitHub PR / CI（离线时优雅降级），并自动探测或手动加入 Swarm / Teamwork 协作看板。
 - **双端资产与状态总览**：汇总 Codex 环境记录、Codex Live Skills 漂移（`sync.skills`：`10/10 一致` / `待同步` / `需先构建`）、Codex 与 Antigravity 受管 `AGENTS.md`、Antigravity 自研与第三方插件、受管 MCP 分发状态，并提供按目录 mtime 缓存的可搜索技能浏览器（点击查看脱敏后的 `SKILL.md`）。前端轮询在页面隐藏（`visibilityState === "hidden"`）时暂停并在切回可见时立即刷新，按区块指纹跳过未变化 DOM 的重绘。
+- **只读部署历史**：`GET /api/deploy-history` 读取 `<StateRoot>/history/`，展示最近 Apply 的模式、环境、仓库 HEAD、技能阶段计数、config 阶段结果、相对备份位置与脱敏错误；无写入入口，恢复仍须在 AI 对话中核对后执行。
 - **实时流式日志、安全取消与排障指令复制**：支持只读/本地构建类操作（`doctor`、`scan`、`build`、`antigravity build`、单项或并发全量测试），运行中任务通过增量流式管道实时输出日志到 `GET /api/jobs/<id>` 详情抽屉，并支持一键复制脱敏后的 AI 解释、复核提交或报错排查指令；所有运行中操作受全局单执行锁保护（并发请求返回 HTTP 409）。仅限运行中的只读/测试/预览任务（`action:*`、`preview:*`）可调用 `POST /api/jobs/<id>/cancel`（UI 显示“停止任务”）终止整棵子进程树并标记为 `cancelled`；写入类任务（`apply:*`）严格返回 HTTP `403` 禁止中途取消，以防本机状态半写。
 
 安全边界与写入门禁：

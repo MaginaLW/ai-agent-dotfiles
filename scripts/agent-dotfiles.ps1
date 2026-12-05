@@ -37,6 +37,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
+. (Join-Path $PSScriptRoot 'deploy-history-common.ps1')
 
 function Write-Usage([string] $Group) {
     if ($Group) {
@@ -54,6 +55,13 @@ function Write-Usage([string] $Group) {
             Write-Host 'Examples: dashboard; dashboard -NoBrowser; dashboard -Port 8765 -Offline; dashboard -Check'
             Write-Host 'Options: -Port <port>, -NoBrowser, -Check, -Offline, -RepoRoot <path>, -HomeRoot <path>, -StateRoot <path>.'
             Write-Host 'Mutating sync actions inside the console always require a DryRun preview and explicit confirmation before Apply.'
+            return
+        }
+        if ($Group -eq 'history') {
+            Write-Host 'Usage: pwsh -File scripts/agent-dotfiles.ps1 history [-Json] [-Limit <1-100>] [-Receipt <id>] [-StateRoot <path>]'
+            Write-Host 'history: read-only listing and detail for local deployment receipts under <StateRoot>/history.'
+            Write-Host 'Examples: history; history -Json; history -Receipt <id>'
+            Write-Host 'Receipts are audit records only; they never authorize Apply, restore, prune, or Git operations.'
             return
         }
         Write-Host "Usage: pwsh -File scripts/agent-dotfiles.ps1 $Group <action> [arguments]"
@@ -103,9 +111,10 @@ function Write-Usage([string] $Group) {
         return
     }
     Write-Host 'Usage: pwsh -File scripts/agent-dotfiles.ps1 <command> [arguments]'
-    Write-Host 'Commands: help, doctor, build, scan, sync, config, profile, skills, env, antigravity, mcp, status, dashboard'
+    Write-Host 'Commands: help, doctor, build, scan, sync, config, profile, skills, env, antigravity, mcp, status, history, dashboard'
     Write-Host 'Status actions: status [-Json] aggregates env list, config status, antigravity status, and mcp status.'
     Write-Host 'Dashboard actions: dashboard [-Port <port>] [-NoBrowser] [-Check] [-Offline] launches the local Chinese web monitoring console.'
+    Write-Host 'History actions: history [-Json] [-Limit <1-100>] [-Receipt <id>] lists local deployment receipts read-only.'
     Write-Host 'Antigravity actions: build, status, deploy -DryRun|-Apply; separate from sync and env deploy.'
     Write-Host 'MCP actions: status, deploy -DryRun|-Apply; separate from sync and requires -DryRun or -Apply.'
     Write-Host 'Sync runs deploy.ps1 (skills plus config) and requires exactly one explicit mode: -DryRun or -Apply.'
@@ -234,6 +243,157 @@ function Get-SafeProperty {
     return $null
 }
 
+function Invoke-DeployHistory {
+    param([object[]] $Arguments)
+
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $homeRoot = [Environment]::GetFolderPath('UserProfile')
+    $stateRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ai-agent-dotfiles.deploy'
+    $limit = 20
+    $receiptId = $null
+    $json = $false
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $valueFlags = @('-StateRoot', '-Limit', '-Receipt')
+    for ($i = 0; $i -lt $Arguments.Count; $i++) {
+        $name = [string] $Arguments[$i]
+        if ($name -match '^-Json(?::\$?(?<value>true|false))?\z') {
+            if (-not $seen.Add('-Json')) {
+                Write-Error 'Duplicate history argument: -Json' -ErrorAction Continue
+                exit 1
+            }
+            $json = if ($Matches['value']) { $Matches['value'] -ieq 'true' } else { $true }
+            continue
+        }
+        if ($name -in $valueFlags) {
+            if (-not $seen.Add($name)) {
+                Write-Error "Duplicate history argument: $name" -ErrorAction Continue
+                exit 1
+            }
+            if ($i + 1 -ge $Arguments.Count -or [string]::IsNullOrWhiteSpace([string] $Arguments[$i + 1]) -or ([string] $Arguments[$i + 1]).StartsWith('-')) {
+                Write-Error "Missing value for history argument: $name" -ErrorAction Continue
+                exit 1
+            }
+            $value = [string] $Arguments[++$i]
+            switch ($name.ToLowerInvariant()) {
+                '-stateroot' { $stateRoot = $value }
+                '-limit' {
+                    $parsedLimit = 0
+                    if (-not [int]::TryParse($value, [ref] $parsedLimit) -or $parsedLimit -lt 1 -or $parsedLimit -gt 100) {
+                        Write-Error 'History -Limit must be an integer from 1 to 100.' -ErrorAction Continue
+                        exit 1
+                    }
+                    $limit = $parsedLimit
+                }
+                '-receipt' { $receiptId = $value }
+            }
+            continue
+        }
+        Write-Error "Unsupported history argument: $name" -ErrorAction Continue
+        exit 1
+    }
+    if (-not [string]::IsNullOrWhiteSpace($receiptId) -and -not (Test-DeployHistoryId $receiptId)) {
+        Write-Error 'History -Receipt must use a valid receipt id.' -ErrorAction Continue
+        exit 1
+    }
+
+    try {
+        $report = Get-DeployHistoryRecords -StateRoot $stateRoot -Limit $limit -ReceiptId $receiptId
+    }
+    catch {
+        $safeHistoryError = ConvertTo-DeployHistorySafeText -Text $_.Exception.Message -RepoRoot $repoRoot -HomeRoot $homeRoot -StateRoot $stateRoot
+        Write-Error "Deployment history could not be read: $safeHistoryError" -ErrorAction Continue
+        exit 1
+    }
+    if (-not $report.Available) {
+        $message = "Deployment history unavailable: $($report.Reason)"
+        if ($json) {
+            [ordered]@{ SchemaVersion = 1; Error = [string] $report.Reason; Receipts = @() } | ConvertTo-Json -Depth 10
+        }
+        else {
+            Write-Error $message -ErrorAction Continue
+        }
+        exit 1
+    }
+    $receipts = @($report.Receipts)
+    if (-not [string]::IsNullOrWhiteSpace($receiptId) -and $receipts.Count -eq 0) {
+        if ($json) {
+            [ordered]@{ SchemaVersion = 1; Error = 'receipt-not-found'; Receipts = @() } | ConvertTo-Json -Depth 10
+        }
+        else {
+            Write-Error "Deployment receipt not found: $receiptId" -ErrorAction Continue
+        }
+        exit 1
+    }
+
+    if ($json) {
+        $payload = [ordered]@{
+            SchemaVersion = 1
+            GeneratedAt   = Get-DeployHistoryTimestamp
+            Count         = $receipts.Count
+            InvalidCount  = [int] $report.InvalidCount
+            Receipts      = $receipts
+        }
+        ConvertTo-Json -InputObject $payload -Depth 20
+        exit 0
+    }
+
+    Write-Host 'Deployment history (read-only):'
+    if ($receipts.Count -eq 0) {
+        Write-Host '  No deployment receipts found.'
+        if ($report.InvalidCount -gt 0) {
+            Write-Host ("  Skipped invalid receipts: {0}" -f $report.InvalidCount)
+        }
+        exit 0
+    }
+    foreach ($record in $receipts) {
+        $status = [string] (Get-SafeProperty $record 'Status')
+        $mode = [string] (Get-SafeProperty $record 'Mode')
+        $started = [string] (Get-SafeProperty $record 'StartedAt')
+        $environment = [string] (Get-SafeProperty $record 'Environment')
+        $repoHead = [string] (Get-SafeProperty $record 'RepoHead')
+        $headShort = if ($repoHead.Length -ge 8) { $repoHead.Substring(0, 8) } else { $repoHead }
+        $skills = Get-SafeProperty $record 'Skills'
+        $skillsStatus = [string] (Get-SafeProperty $skills 'Status')
+        $summary = Get-SafeProperty $skills 'Summary'
+        $counts = foreach ($action in 'install', 'update', 'unchanged', 'prune', 'unknown') {
+            "${action}=$([int] (Get-SafeProperty $summary $action))"
+        }
+        $statusZh = switch ($status) {
+            'success' { '成功' }
+            'partial' { '部分完成' }
+            'failed' { '失败' }
+            'running' { '进行中' }
+            default { $status }
+        }
+        $modeZh = if ($mode -eq 'combined') { '完整同步' } else { '仅技能' }
+        Write-Host ("  {0}  {1}  {2}  skills={3}  env={4}  head={5}" -f $started, $statusZh, $modeZh, $skillsStatus, $environment, $headShort)
+        Write-Host ("    skills: {0}" -f ($counts -join '  '))
+        $config = Get-SafeProperty $record 'Config'
+        if ($null -ne $config) {
+            $configStatus = [string] (Get-SafeProperty $config 'Status')
+            Write-Host ("    config: {0}" -f $configStatus)
+        }
+        $backupRelative = [string] (Get-SafeProperty $skills 'BackupRelative')
+        if (-not [string]::IsNullOrWhiteSpace($backupRelative)) {
+            Write-Host ("    backup: {0}" -f (Join-Path $stateRoot $backupRelative))
+        }
+        $errorText = [string] (Get-SafeProperty $record 'Error')
+        if (-not [string]::IsNullOrWhiteSpace($errorText)) {
+            Write-Host ("    error: {0}" -f $errorText)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($receiptId)) {
+            $items = Get-SafeProperty $skills 'Items'
+            foreach ($item in @($items)) {
+                if ($null -eq $item) { continue }
+                Write-Host ("    item: {0}/{1} {2}" -f (Get-SafeProperty $item 'Platform'), (Get-SafeProperty $item 'Name'), (Get-SafeProperty $item 'Action'))
+            }
+        }
+    }
+    if ($report.InvalidCount -gt 0) {
+        Write-Host ("  Skipped invalid receipts: {0}" -f $report.InvalidCount)
+    }
+    exit 0
+}
 function Convert-ChildJson {
     param([object] $RawOutput)
     $text = if ($RawOutput -is [array]) { $RawOutput -join "`n" } else { [string] $RawOutput }
@@ -1080,8 +1240,8 @@ if ([string]::IsNullOrWhiteSpace($Command)) {
 if ($Command -ieq 'help') {
     $topics = @($RemainingArguments | Where-Object { $null -ne $_ })
     if ($topics.Count -eq 0) { Write-Usage; exit 0 }
-    if ($topics.Count -ne 1 -or $topics[0] -notin @('config', 'env', 'profile', 'skills', 'antigravity', 'mcp', 'status', 'dashboard')) {
-        Write-Error 'Unsupported help topic. Use help config, help env, help profile, help skills, help antigravity, help mcp, help status, or help dashboard.' -ErrorAction Continue
+    if ($topics.Count -ne 1 -or $topics[0] -notin @('config', 'env', 'profile', 'skills', 'antigravity', 'mcp', 'status', 'history', 'dashboard')) {
+        Write-Error 'Unsupported help topic. Use help config, help env, help profile, help skills, help antigravity, help mcp, help status, help history, or help dashboard.' -ErrorAction Continue
         exit 1
     }
     Write-Usage ([string] $topics[0]).ToLowerInvariant()
@@ -1094,6 +1254,7 @@ $commandMap = @{
     scan      = 'scan-secrets.ps1'
     sync      = 'deploy.ps1'
     status    = $null
+    history   = $null
     dashboard = 'dashboard.ps1'
 }
 
@@ -1134,6 +1295,13 @@ if (-not $groupCommandMaps.ContainsKey($normalizedCommand) -and -not $commandMap
 }
 
 $forwardedArguments = @($RemainingArguments | Where-Object { $null -ne $_ })
+if ($normalizedCommand -eq 'history') {
+    if ($forwardedArguments.Count -eq 1 -and [string]$forwardedArguments[0] -ieq 'help') {
+        Write-Usage 'history'
+        exit 0
+    }
+    Invoke-DeployHistory $forwardedArguments
+}
 if ($normalizedCommand -eq 'status') {
     if ($forwardedArguments.Count -eq 1 -and [string]$forwardedArguments[0] -ieq 'help') {
         Write-Usage 'status'

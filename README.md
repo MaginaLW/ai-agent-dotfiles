@@ -10,6 +10,7 @@
 | 第一次在新电脑安装 | 下方“首次安装”及[新电脑接入说明](docs/ONBOARD_NEW_MACHINE.md) |
 | 更新当前电脑 | 下方“日常更新” |
 | 只检查，不部署 | 下方“查看状态与帮助” |
+| 查看最近部署历史 | 下方“查看状态与帮助”中的 `history` |
 | 打开本地可视化监控台 | 下方“[可视化监控台](#可视化监控台)”及[手册 §17](docs/README.md#17-本地可视化监控台dashboard) |
 | 部署失败或想恢复旧内容 | 下方“失败与恢复”及[手册 §8](docs/README.md#8-备份与恢复) |
 | 使用 Antigravity 插件 | [手册 §15](docs/README.md#15-antigravity-插件) |
@@ -76,6 +77,8 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 status
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 status -Json
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 doctor
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 env list
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 history
+pwsh -NoProfile -File scripts/agent-dotfiles.ps1 history -Json
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 config status
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 config status -Platform Antigravity
 pwsh -NoProfile -File scripts/agent-dotfiles.ps1 antigravity status
@@ -84,6 +87,7 @@ pwsh -NoProfile -File scripts/agent-dotfiles.ps1 help config
 ```
 
 `agent-dotfiles.ps1 status` 一站式只读汇总上次 Apply 环境、双端配置漂移（Codex、Antigravity）、Antigravity 插件状态与受管 MCP 状态；支持 `-Json` 输出纯净结构化对象。
+`agent-dotfiles.ps1 history` 只读列出 `<StateRoot>/history/` 下的 Apply 回执；回执只作审计证据，不授权恢复、重试或删除。
 查询成功时退出码为 `0`，包括发现配置差异或插件动作受阻的情况。子查询失败时仍输出可用分项，退出码为非零；自动化读取摘要前应检查退出码。
 `config help` 与 `help config` 等价；`status`、`env`、`profile`、`skills`、`antigravity`、`mcp` 也支持分组帮助。
 `config pull` 是仓库 → 本机，`config push` 是本机 → 仓库的配置捕获，和 Git push 无关。

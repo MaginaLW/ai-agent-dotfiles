@@ -89,6 +89,82 @@ $listJson = $null
 try { $listJson = Get-Content -Raw -LiteralPath $listJsonPath | ConvertFrom-Json } catch { $listJson = $null }
 Assert ($result.Code -eq 0 -and $null -ne $listJson -and $listJson.PSObject.Properties.Name -contains 'Environments') 'env list writes machine-readable JSON'
 
+
+Write-Host 'unified CLI: deployment history'
+$historyState = Join-Path $work 'history-state'
+$historyDir = Join-Path $historyState 'history'
+New-Item -ItemType Directory -Path $historyDir -Force | Out-Null
+$oldReceipt = [ordered]@{
+    SchemaVersion = 1
+    ReceiptId = '20261205T000000000Z-aaaaaaaa'
+    Mode = 'skills'
+    Status = 'success'
+    StartedAt = '2026-12-05T00:00:00Z'
+    FinishedAt = '2026-12-05T00:01:00Z'
+    RepoHead = ('a' * 40)
+    Environment = 'work'
+    PreviousEnvironment = 'minimal'
+    LiveRoot = '~/.codex/skills'
+    Skills = [ordered]@{
+        Status = 'success'
+        Summary = [ordered]@{ install = 0; update = 0; unchanged = 3; prune = 0; unknown = 0 }
+        Items = @()
+        BackupRelative = $null
+        Error = $null
+    }
+    Config = $null
+    Error = $null
+}
+$newReceipt = [ordered]@{
+    SchemaVersion = 1
+    ReceiptId = '20261205T010000000Z-bbbbbbbb'
+    Mode = 'combined'
+    Status = 'partial'
+    StartedAt = '2026-12-05T01:00:00Z'
+    FinishedAt = '2026-12-05T01:01:00Z'
+    RepoHead = ('b' * 40)
+    Environment = 'work'
+    PreviousEnvironment = 'work'
+    LiveRoot = '~/.codex/skills'
+    Skills = [ordered]@{
+        Status = 'success'
+        Summary = [ordered]@{ install = 1; update = 0; unchanged = 2; prune = 0; unknown = 0 }
+        Items = @([ordered]@{ Platform = 'Codex'; Name = 'git-review'; Action = 'install' })
+        BackupRelative = 'skill-backups/example'
+        Error = $null
+    }
+    Config = [ordered]@{ Status = 'failed'; BackupRoot = '~/.ai-agent-dotfiles-backups'; Error = 'fixture config error' }
+    Error = 'fixture config error'
+}
+Set-TestFile (Join-Path $historyDir ($oldReceipt.ReceiptId + '.json')) ($oldReceipt | ConvertTo-Json -Depth 10)
+Set-TestFile (Join-Path $historyDir ($newReceipt.ReceiptId + '.json')) ($newReceipt | ConvertTo-Json -Depth 10)
+
+$historyHuman = Invoke-ParserCase -Arguments @('history', '-StateRoot', $historyState)
+Assert ($historyHuman.Code -eq 0 -and $historyHuman.Out -match 'Deployment history' -and $historyHuman.Out -match '成功' -and $historyHuman.Out -match '部分完成') 'history lists receipts with human status labels'
+$historyJsonResult = Invoke-ParserCase -Arguments @('history', '-StateRoot', $historyState, '-Json')
+$historyJson = $null
+try { $historyJson = ConvertFrom-Json -InputObject $historyJsonResult.Out } catch { $historyJson = $null }
+Assert ($historyJsonResult.Code -eq 0 -and $null -ne $historyJson -and $historyJson.SchemaVersion -eq 1 -and $historyJson.Count -eq 2 -and $historyJson.Receipts[0].ReceiptId -eq $newReceipt.ReceiptId) 'history -Json returns newest-first receipts'
+Assert ($historyJsonResult.Out -notmatch [regex]::Escape($historyState)) 'history -Json omits the private state root'
+$historyDetail = Invoke-ParserCase -Arguments @('history', '-StateRoot', $historyState, '-Receipt', $newReceipt.ReceiptId)
+Assert ($historyDetail.Code -eq 0 -and $historyDetail.Out -match 'item: Codex/git-review install' -and $historyDetail.Out -match 'skill-backups[/\\]example') 'history -Receipt shows items and relative backup'
+$historyLimit = Invoke-ParserCase -Arguments @('history', '-StateRoot', $historyState, '-Limit', '1', '-Json')
+$historyLimitJson = $null
+try { $historyLimitJson = ConvertFrom-Json -InputObject $historyLimit.Out } catch { $historyLimitJson = $null }
+Assert ($historyLimit.Code -eq 0 -and $null -ne $historyLimitJson -and $historyLimitJson.Count -eq 1) 'history -Limit caps the listing'
+$missingHistory = Invoke-ParserCase -Arguments @('history', '-StateRoot', (Join-Path $work 'missing-history-state'))
+Assert ($missingHistory.Code -eq 0 -and $missingHistory.Out -match 'No deployment receipts found') 'missing history is an empty read-only listing'
+Set-TestFile (Join-Path $historyDir 'broken.json') '{not-json'
+$brokenHistory = Invoke-ParserCase -Arguments @('history', '-StateRoot', $historyState, '-Json')
+$brokenHistoryJson = $null
+try { $brokenHistoryJson = ConvertFrom-Json -InputObject $brokenHistory.Out } catch { $brokenHistoryJson = $null }
+Assert ($brokenHistory.Code -eq 0 -and $null -ne $brokenHistoryJson -and $brokenHistoryJson.InvalidCount -eq 1 -and $brokenHistoryJson.Count -eq 2) 'history skips malformed receipts and reports the count'
+$badHistoryLimit = Invoke-ParserCase -Arguments @('history', '-StateRoot', $historyState, '-Limit', '0')
+Assert ($badHistoryLimit.Code -eq 1 -and $badHistoryLimit.Out -match '1 to 100') 'history rejects an out-of-range limit'
+$historyFileRoot = Join-Path $work 'history-file-root'
+Set-TestFile $historyFileRoot 'not-a-directory'
+$badHistoryRoot = Invoke-ParserCase -Arguments @('history', '-StateRoot', $historyFileRoot)
+Assert ($badHistoryRoot.Code -eq 1 -and $badHistoryRoot.Out -match 'state-root-not-directory') 'history rejects a file-shaped state root'
 Write-Host 'unified CLI: environment selections and recorded deployment'
 $listRepo = Join-Path $work 'list-repo'
 $listEnvDir = Join-Path $listRepo 'harness-source/envs'
@@ -238,6 +314,7 @@ Copy-Item -LiteralPath $entry -Destination $pluginEntry
 # The dispatcher now shares the deploy-state reader from repo-common.ps1; keep the
 # isolated fixture self-contained so no real repository script is used.
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts/repo-common.ps1') -Destination $pluginScripts -Force
+Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts/deploy-history-common.ps1') -Destination $pluginScripts -Force
 Set-TestFile -Path (Join-Path $pluginScripts 'config-pull.ps1') -Content 'param([switch] $Apply) Write-Output "child apply=$([bool]$Apply)"'
 foreach ($case in @(@('-DryRun', 'False'), @('-Apply', 'True'))) {
     $result = Invoke-ParserCase -ScriptPath $pluginEntry -Arguments @('config', 'pull', $case[0]) -Native:($case[0] -eq '-Apply')
@@ -598,7 +675,7 @@ $skillsState = Join-Path $skillsStatusDir 'state'
 [IO.Directory]::CreateDirectory((Join-Path $skillsRepo 'harness-source/envs')) | Out-Null
 [IO.Directory]::CreateDirectory($skillsHome) | Out-Null
 [IO.Directory]::CreateDirectory($skillsState) | Out-Null
-foreach ($sFile in @('agent-dotfiles.ps1', 'repo-common.ps1', 'deploy-skills.ps1')) {
+foreach ($sFile in @('agent-dotfiles.ps1', 'repo-common.ps1', 'deploy-history-common.ps1', 'deploy-skills.ps1')) {
     Copy-Item -LiteralPath (Join-Path $RepoRoot "scripts/$sFile") -Destination (Join-Path $skillsScripts $sFile) -Force
 }
 Set-TestFile -Path (Join-Path $skillsScripts 'config-status.ps1') -Content (@(

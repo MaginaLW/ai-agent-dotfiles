@@ -71,6 +71,7 @@ $requiredScripts = @(
     'config-push',
     'deploy',
     'deploy-skills',
+    'deploy-history-common',
     'build-skills',
     'dashboard',
     'scan-secrets'

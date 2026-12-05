@@ -58,6 +58,9 @@ try {
     Assert-TestCondition ((-not (Test-Path (Join-Path $homeDir '.claude/settings.json'))) -and ((Get-Content -Raw (Join-Path $homeDir '.codex/AGENTS.md')) -match 'BEGIN AI-AGENT-DOTFILES: codex/AGENTS.md')) 'apply deploys Codex config without restoring Claude config'
     $state = Get-Content -Raw (Join-Path $homeDir 'state/deployed-skills.json') | ConvertFrom-Json
     Assert-TestCondition ($state.Environment -eq 'test' -and (@($state.Codex) -join ',') -eq 'alpha') 'apply records the skill environment'
+    $combinedReceiptFile = Get-ChildItem -LiteralPath (Join-Path $homeDir 'state/history') -Filter '*.json' -File | Sort-Object Name -Descending | Select-Object -First 1
+    $combinedReceipt = Get-Content -Raw -LiteralPath $combinedReceiptFile.FullName | ConvertFrom-Json
+    Assert-TestCondition ($combinedReceipt.Mode -eq 'combined' -and $combinedReceipt.Status -eq 'success' -and $combinedReceipt.Skills.Status -eq 'success' -and $combinedReceipt.Config.Status -eq 'success') 'combined apply writes one successful receipt with both stages'
 
     $again = Invoke-TestProcess -ScriptPath $deploy -Arguments ($deployArgs + @('-Apply'))
     Assert-TestCondition ($again.Code -eq 0 -and $again.Out -match 'unchanged' -and $again.Out -match 'Nothing to deploy') 'second apply is idempotent'
@@ -73,6 +76,9 @@ try {
     finally { $stateLock.Dispose() }
     Assert-TestCondition ($partialSkills.Code -ne 0 -and $partialSkills.Out -match 'Skills Apply failed before the config stage' -and $partialSkills.Out -notmatch '=== config ===') 'runtime skills failure identifies the unstarted config stage'
     Assert-TestCondition ((Test-Path (Join-Path $lockedHome '.codex/skills/alpha/SKILL.md')) -and -not (Test-Path (Join-Path $lockedHome '.codex/AGENTS.md'))) 'partial skills Apply can install a skill while config remains untouched'
+    $skillsFailureReceiptFile = Get-ChildItem -LiteralPath (Join-Path $lockedHome 'state/history') -Filter '*.json' -File | Sort-Object Name -Descending | Select-Object -First 1
+    $skillsFailureReceipt = Get-Content -Raw -LiteralPath $skillsFailureReceiptFile.FullName | ConvertFrom-Json
+    Assert-TestCondition ($skillsFailureReceipt.Mode -eq 'combined' -and $skillsFailureReceipt.Status -eq 'failed' -and $skillsFailureReceipt.Skills.Status -eq 'failed' -and $skillsFailureReceipt.Config.Status -eq 'skipped') 'skills failure marks the combined receipt failed and config skipped'
 
     Set-TestFile (Join-Path $repo 'codex/skills/alpha/SKILL.md') "# alpha updated`n"
     Set-TestFile (Join-Path $repo 'codex/AGENTS.md') "# Managed updated`n"
@@ -83,6 +89,11 @@ try {
     finally { $readLock.Dispose() }
     Assert-TestCondition ($partial.Code -ne 0 -and $partial.Out -match 'Preflight passed' -and $partial.Out -match 'Skills stage completed; config stage failed') 'runtime config write failure still reports partial completion after preflight'
     Assert-TestCondition ((Get-Content -Raw (Join-Path $homeDir '.codex/skills/alpha/SKILL.md')) -eq "# alpha updated`n" -and (Get-FileHash -LiteralPath $liveAgents).Hash -eq $beforeLockHash) 'completed skill update remains and locked config is preserved'
+    $configFailureReceiptFile = Get-ChildItem -LiteralPath (Join-Path $homeDir 'state/history') -Filter '*.json' -File | Sort-Object Name -Descending | Select-Object -First 1
+    $configFailureReceiptText = Get-Content -Raw -LiteralPath $configFailureReceiptFile.FullName
+    $configFailureReceipt = $configFailureReceiptText | ConvertFrom-Json
+    Assert-TestCondition ($configFailureReceipt.Mode -eq 'combined' -and $configFailureReceipt.Status -eq 'partial' -and $configFailureReceipt.Skills.Status -eq 'success' -and $configFailureReceipt.Config.Status -eq 'failed') 'config failure marks the combined receipt partial while skills stay successful'
+    Assert-TestCondition ($configFailureReceiptText -notmatch [regex]::Escape($homeDir)) 'partial combined receipt contains no absolute home path'
     $recovered = Invoke-TestProcess -ScriptPath $deploy -Arguments ($deployArgs + @('-Apply'))
     Assert-TestCondition ($recovered.Code -eq 0 -and (Get-Content -Raw $liveAgents) -match '# Managed updated') 'normal reviewed Apply can complete after the lock is released'
 

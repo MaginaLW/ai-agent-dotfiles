@@ -25,20 +25,32 @@ param(
     [string] $HomeRoot = [Environment]::GetFolderPath('UserProfile'),
     [string] $StateRoot = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ai-agent-dotfiles.deploy'),
     [switch] $SkipBuild,
-    [switch] $Json
+    [switch] $Json,
+    [Parameter(DontShow)] [string] $HistoryId,
+    [Parameter(DontShow)] [ValidateSet('skills', 'combined')] [string] $HistoryMode = 'skills'
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'repo-common.ps1')
+. (Join-Path $PSScriptRoot 'deploy-history-common.ps1')
 
 if ($Json -and $Apply) {
     throw '-Json cannot be combined with -Apply.'
+}
+if ($HistoryMode -eq 'combined' -and [string]::IsNullOrWhiteSpace($HistoryId)) {
+    throw '-HistoryMode combined requires -HistoryId.'
 }
 
 $platforms = @('Codex')
 $statePath = Join-Path $StateRoot 'deployed-skills.json'
 $backupRoot = Join-Path $StateRoot ('skill-backups\' + (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+$backupRelative = [IO.Path]::GetRelativePath($StateRoot, $backupRoot).Replace('\', '/')
+$historyReceiptId = $null
+if ($Apply) {
+    $historyReceiptId = if ([string]::IsNullOrWhiteSpace($HistoryId)) { New-DeployHistoryId } else { $HistoryId }
+    if (-not (Test-DeployHistoryId $historyReceiptId)) { throw "invalid history receipt id: '$HistoryId'" }
+}
 $script:CodexLiveRootLabel = '~/.codex/skills'
 
 function Get-DeploySkillsLiveRoot([string] $Platform) {
@@ -201,14 +213,19 @@ $plan = foreach ($platform in $platforms) {
     }
 }
 
+$sortedPlan = @($plan | Where-Object { $null -ne $_ } | Sort-Object Platform, Action, Name)
+$planSummaryCounts = [ordered]@{ install = 0; update = 0; unchanged = 0; prune = 0; unknown = 0 }
+foreach ($step in $sortedPlan) {
+    if ($planSummaryCounts.Contains($step.Action)) { $planSummaryCounts[$step.Action]++ }
+}
+$historyItems = @($sortedPlan | ForEach-Object {
+    [ordered]@{ Platform = [string] $_.Platform; Name = [string] $_.Name; Action = [string] $_.Action }
+})
+
 if ($Json) {
-    $summaryCounts = [ordered]@{ install = 0; update = 0; unchanged = 0; prune = 0; unknown = 0 }
-    $sortedPlan = @($plan | Where-Object { $null -ne $_ } | Sort-Object Platform, Action, Name)
+    $summaryCounts = $planSummaryCounts
     $jsonItems = [System.Collections.Generic.List[object]]::new()
     foreach ($step in $sortedPlan) {
-        if ($summaryCounts.Contains($step.Action)) {
-            $summaryCounts[$step.Action]++
-        }
         $reason = if ($step.PSObject.Properties['Reason']) { $step.Reason } else { $null }
         $changes = @()
         if ($step.PSObject.Properties['FileChanges'] -and $null -ne $step.FileChanges) {
@@ -250,8 +267,7 @@ if ($Json) {
 Write-Host "Environment: last recorded '$previousEnvironment' -> target '$Environment' (record only; live contents may differ)."
 $plan | Sort-Object Platform, Action, Name | Format-Table Platform, Action, Name -AutoSize | Out-String | Write-Host
 $summary = foreach ($action in 'install', 'update', 'unchanged', 'prune', 'unknown') {
-    $count = @($plan | Where-Object { $null -ne $_ -and $_.Action -eq $action }).Count
-    "${action}=$count"
+    "${action}=$($planSummaryCounts[$action])"
 }
 Write-Host ("Plan summary: " + ($summary -join '  '))
 foreach ($step in @($plan | Where-Object { $null -ne $_ -and $_.Action -in @('install', 'update') })) {
@@ -272,6 +288,48 @@ if ($interrupted.Count -gt 0) {
     Write-Host "Prior backups, if any: $(Join-Path $StateRoot 'skill-backups')"
 }
 if (-not $Apply) { Write-Host "Dry run for environment '$Environment'. Re-run with -Apply to make these changes."; return }
+
+$historyStarted = $false
+$completedSteps = 0
+if ($Apply) {
+    try {
+        $historyRecordExists = Test-DeployHistoryRecord -StateRoot $StateRoot -ReceiptId $historyReceiptId
+        $historyPatch = [ordered]@{
+            SchemaVersion       = 1
+            ReceiptId           = $historyReceiptId
+            Mode                = [string] $HistoryMode
+            Status              = 'running'
+            FinishedAt          = $null
+            RepoHead            = Get-DeployRepoHead -RepoRoot $RepoRoot
+            Environment         = [string] $Environment
+            PreviousEnvironment = [string] $previousEnvironment
+            LiveRoot            = [string] $script:CodexLiveRootLabel
+            Skills              = [ordered]@{
+                Status         = 'running'
+                Summary        = $planSummaryCounts
+                Items          = $historyItems
+                BackupRelative = $backupRelative
+                Error          = $null
+            }
+            Error               = $null
+        }
+        if (-not $historyRecordExists) {
+            $historyPatch['StartedAt'] = Get-DeployHistoryTimestamp
+            $historyPatch['Config'] = if ($HistoryMode -eq 'combined') { [ordered]@{ Status = 'pending'; BackupRoot = $null; Error = $null } } else { $null }
+        }
+        if ($historyRecordExists) {
+            $null = Update-DeployHistoryRecord -StateRoot $StateRoot -ReceiptId $historyReceiptId -Patch $historyPatch
+        }
+        else {
+            $null = Write-DeployHistoryRecord -StateRoot $StateRoot -Record $historyPatch
+        }
+        $historyStarted = $true
+    }
+    catch {
+        $safeHistoryError = ConvertTo-DeployHistorySafeText -Text $_.Exception.Message -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+        Write-Warning "Deployment history receipt could not be written: $safeHistoryError"
+    }
+}
 
 try {
 Assert-PlainPathNoReparse -Path $backupRoot -AllowMissing
@@ -309,6 +367,7 @@ foreach ($step in @($plan | Where-Object Action -in 'install', 'update', 'prune'
     if ($step.Action -ne 'prune') { Rename-Item -LiteralPath $staging -NewName $step.Name }
     if (Test-Path -LiteralPath $retired) { Remove-Item -LiteralPath $retired -Recurse -Force }
     Write-Host "$($step.Action) $($step.Platform)/$($step.Name)"
+    $completedSteps++
 }
 
 # Matching a selected skill does not establish ownership of a pre-existing directory.
@@ -341,10 +400,55 @@ finally {
         catch { Write-Warning "Could not remove this run's temporary state file: $tempStatePath" }
     }
 }
+
+if ($historyStarted) {
+    try {
+        $terminalStatus = if ($HistoryMode -eq 'combined') { 'running' } else { 'success' }
+        $finishedAt = if ($HistoryMode -eq 'combined') { $null } else { Get-DeployHistoryTimestamp }
+        $null = Update-DeployHistoryRecord -StateRoot $StateRoot -ReceiptId $historyReceiptId -Patch ([ordered]@{
+            Status     = $terminalStatus
+            FinishedAt = $finishedAt
+            Skills     = [ordered]@{
+                Status         = 'success'
+                Summary        = $planSummaryCounts
+                Items          = $historyItems
+                BackupRelative = $backupRelative
+                Error          = $null
+            }
+        })
+    }
+    catch {
+        $safeHistoryError = ConvertTo-DeployHistorySafeText -Text $_.Exception.Message -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+        Write-Warning "Deployment history success receipt could not be updated: $safeHistoryError"
+    }
+}
 Write-Host "Applied environment '$Environment'. State: $statePath"
 if (Test-Path -LiteralPath $backupRoot) { Write-Host "Backups: $backupRoot" }
 }
 catch {
+    $applyError = $_.Exception.Message
+    if ($historyStarted) {
+        try {
+            $safeApplyError = ConvertTo-DeployHistorySafeText -Text $applyError -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+            $failureStatus = if ($completedSteps -gt 0) { 'partial' } else { 'failed' }
+            $null = Update-DeployHistoryRecord -StateRoot $StateRoot -ReceiptId $historyReceiptId -Patch ([ordered]@{
+                Status     = $failureStatus
+                FinishedAt = Get-DeployHistoryTimestamp
+                Error      = $safeApplyError
+                Skills     = [ordered]@{
+                    Status         = 'failed'
+                    Summary        = $planSummaryCounts
+                    Items          = $historyItems
+                    BackupRelative = $backupRelative
+                    Error          = $safeApplyError
+                }
+            })
+        }
+        catch {
+            $safeHistoryError = ConvertTo-DeployHistorySafeText -Text $_.Exception.Message -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+            Write-Warning "Deployment history failure receipt could not be updated: $safeHistoryError"
+        }
+    }
     if (Test-Path -LiteralPath $backupRoot) { Write-Warning "Apply failed; backups created so far: $backupRoot" }
     throw
 }

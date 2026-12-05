@@ -12,6 +12,7 @@ const state = {
   jobPollTimer: null,
   overview: null,
   syncStatus: null,
+  deploymentHistory: null,
   github: null,
   testSuites: null,
   jobs: [],
@@ -775,6 +776,84 @@ function renderSyncSection() {
   }
 }
 
+
+function renderDeployHistory() {
+  const data = state.deploymentHistory;
+  if (!shouldRenderSection("deployHistory", data)) return;
+  const list = byId("deployHistoryList");
+  list.replaceChildren();
+  const badge = byId("deployHistoryBadge");
+  if (!data) {
+    badge.className = "badge";
+    badge.textContent = "加载中";
+    list.append(el("p", "正在读取部署回执…", "muted"));
+    return;
+  }
+  if (data.available === false) {
+    badge.className = "badge warn";
+    badge.textContent = "不可用";
+    list.append(el("p", "无法读取部署历史：" + (data.reason || "unknown"), "muted"));
+    return;
+  }
+  const receipts = Array.isArray(data.receipts) ? data.receipts : [];
+  badge.className = "badge " + (Number(data.invalid_count || 0) > 0 ? "warn" : "ok");
+  badge.textContent = receipts.length + " 条" + (Number(data.invalid_count || 0) > 0 ? (" · 跳过 " + Number(data.invalid_count)) : "");
+  if (!receipts.length) {
+    list.append(el("p", "尚无部署回执；下一次 Apply 会写入本地历史。", "muted"));
+    return;
+  }
+  for (const r of receipts) {
+    const status = String(r.Status || r.status || "unknown");
+    const mode = String(r.Mode || r.mode || "skills");
+    const started = r.StartedAt || r.started_at || "";
+    const env = r.Environment || r.environment || "";
+    const head = String(r.RepoHead || r.repo_head || "");
+    const skills = r.Skills || r.skills || {};
+    const summary = skills.Summary || skills.summary || {};
+    const config = r.Config || r.config || null;
+    const card = el("div", null, "item-card");
+    const top = el("div", null, "bar");
+    const left = el("div", null, "row");
+    const statusZh = status === "success" ? "成功" : status === "partial" ? "部分完成" : status === "failed" ? "失败" : status === "running" ? "进行中" : status;
+    left.append(
+      levelBadge(status, statusZh),
+      el("strong", mode === "combined" ? "完整同步" : "仅技能"),
+      el("span", env || "未知环境", "badge")
+    );
+    if (head) left.append(el("span", head.slice(0, 8), "badge mono"));
+    top.append(left);
+    top.append(el("small", formatTime(started)));
+    card.append(top);
+
+    const counts = ["install", "update", "unchanged", "prune", "unknown"]
+      .map(k => k + "=" + Number(summary[k] || 0))
+      .join("  ");
+    card.append(el("small", "技能阶段：" + (skills.Status || skills.status || "未知") + " · " + counts));
+    if (config) {
+      const cfgStatus = config.Status || config.status || "未知";
+      const cfgBackup = config.BackupRoot || config.backup_root;
+      card.append(el("small", "配置阶段：" + cfgStatus + (cfgBackup ? (" · 备份 " + cfgBackup) : "")));
+      const cfgErr = config.Error || config.error;
+      if (cfgErr) card.append(el("div", String(cfgErr), "notice error"));
+    }
+    const backup = skills.BackupRelative || skills.backup_relative;
+    if (backup) card.append(el("small", "技能备份：" + backup, "mono"));
+    const err = r.Error || r.error;
+    if (err) card.append(el("div", String(err), "notice error"));
+    list.append(card);
+  }
+}
+
+async function refreshDeployHistory() {
+  try {
+    const data = await apiGet("/api/deploy-history");
+    state.deploymentHistory = data;
+    renderDeployHistory();
+  } catch (err) {
+    state.deploymentHistory = { available: false, reason: err.message, receipts: [] };
+    renderDeployHistory();
+  }
+}
 function renderSkillsBrowser() {
   const catalog = state.overview && state.overview.skills_catalog;
   if (!shouldRenderSection("skillsBrowser", {
@@ -1160,6 +1239,7 @@ async function pollActiveJob(jobId) {
     } else if (typeof job.kind === "string" && job.kind.startsWith("apply:")) {
       showToast(job.status === "succeeded" ? "写入完成，正在刷新双端状态…" : "写入失败，请查看执行日志");
       await refreshSyncStatus(true);
+      await refreshDeployHistory();
     } else {
       showToast((job.label_zh || "任务") + (job.status === "succeeded" ? " 执行完成" : " 执行失败"));
     }
@@ -1343,7 +1423,7 @@ byId("autoRefreshBtn").onclick = () => {
 byId("fullRefreshBtn").onclick = async () => {
   byId("fullRefreshBtn").disabled = true;
   showToast("正在全面刷新仓库、同步与 GitHub…");
-  await Promise.all([refreshSyncStatus(true, false), refreshGithub(true, false), refreshJobs()]);
+  await Promise.all([refreshSyncStatus(true, false), refreshGithub(true, false), refreshJobs(), refreshDeployHistory()]);
   await refreshOverview();
   byId("fullRefreshBtn").disabled = false;
   showToast("全面刷新完成");
@@ -1353,6 +1433,7 @@ byId("runningJobPill").onclick = () => byId("sec-jobs").scrollIntoView({ behavio
 byId("refreshSyncBtn").onclick = () => refreshSyncStatus(true);
 byId("refreshGithubBtn").onclick = () => refreshGithub(true);
 byId("refreshJobsBtn").onclick = () => refreshJobs();
+byId("refreshDeployHistoryBtn").onclick = () => refreshDeployHistory();
 
 byId("copyExplainDiffBtn").onclick = () => copyText(buildWorkspaceAiPrompt("explain"), "已复制，可直接粘贴给 AI");
 byId("copyReviewCommitBtn").onclick = () => copyText(buildWorkspaceAiPrompt("review"), "已复制，可直接粘贴给 AI");
@@ -1453,7 +1534,7 @@ document.addEventListener("keydown", (ev) => {
 // Initial Load
 (async function init() {
   await refreshOverview();
-  await Promise.all([refreshSyncStatus(false), refreshGithub(false), refreshTestSuites(), refreshJobs()]);
+  await Promise.all([refreshSyncStatus(false), refreshGithub(false), refreshTestSuites(), refreshJobs(), refreshDeployHistory()]);
   await refreshOverview();
   scheduleOverviewPoll();
 })();

@@ -30,7 +30,7 @@ try {
     $coreScripts = @(
         'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'mcp-sync.ps1',
         'config-status.ps1', 'config-pull.ps1', 'config-push.ps1',
-        'deploy.ps1', 'deploy-skills.ps1', 'build-skills.ps1', 'dashboard.ps1', 'scan-secrets.ps1'
+        'deploy.ps1', 'deploy-skills.ps1', 'deploy-history-common.ps1', 'build-skills.ps1', 'dashboard.ps1', 'scan-secrets.ps1'
     )
     foreach ($s in $coreScripts) {
         if ($output -notmatch [regex]::Escape("scripts\$s exists")) {
@@ -86,7 +86,7 @@ try {
     $dummyScripts = @(
         'agent-dotfiles.ps1', 'antigravity-plugins.ps1', 'mcp-sync.ps1',
         'config-status.ps1', 'config-pull.ps1', 'config-push.ps1',
-        'deploy.ps1', 'deploy-skills.ps1', 'build-skills.ps1', 'dashboard.ps1'
+        'deploy.ps1', 'deploy-skills.ps1', 'deploy-history-common.ps1', 'build-skills.ps1', 'dashboard.ps1'
     )
     foreach ($s in $dummyScripts) {
         [System.IO.File]::WriteAllText((Join-Path $cleanRepo "scripts/$s"), "# $s`n", [System.Text.UTF8Encoding]::new($false))

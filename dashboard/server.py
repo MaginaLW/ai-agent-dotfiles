@@ -34,6 +34,7 @@ from dashboard.lib.collectors import (  # noqa: E402
     CATEGORY_DEFS,
     STATUS_CODE_ZH,
     SkillsCatalogCache,
+    collect_deploy_history,
     collect_github_status,
     collect_repo_overview,
     collect_status_doc,
@@ -97,7 +98,11 @@ class DashboardApp:
     ) -> None:
         self.repo_root = Path(os.path.abspath(os.path.normpath(os.fspath(repo_root))))
         self.home_root = Path(os.path.abspath(os.path.normpath(os.fspath(home_root)))) if home_root else None
-        self.state_root = Path(os.path.abspath(os.path.normpath(os.fspath(state_root)))) if state_root else None
+        if state_root is None:
+            local_app = os.environ.get("LOCALAPPDATA")
+            state_base = Path(local_app) if local_app else (Path.home() / ".local" / "share")
+            state_root = state_base / "ai-agent-dotfiles.deploy"
+        self.state_root = Path(os.path.abspath(os.path.normpath(os.fspath(state_root))))
         self.offline = offline
         self._has_custom_runner = command_runner is not None
         self.runner = command_runner or default_command_runner
@@ -309,6 +314,9 @@ class DashboardApp:
         with self._lock:
             self._sync_status_cache = result
         return result
+
+    def get_deploy_history(self) -> dict[str, Any]:
+        return collect_deploy_history(self.state_root, self.sanitizer, limit=20)
 
     def get_github(self, refresh: bool = False) -> dict[str, Any]:
         if self.offline:
@@ -735,6 +743,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/test-suites":
             self._send_json(200, self.app.get_test_suites())
+            return
+
+        if path == "/api/deploy-history":
+            self._send_json(200, self.app.get_deploy_history())
             return
 
         if path == "/api/jobs":

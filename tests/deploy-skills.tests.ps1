@@ -59,6 +59,12 @@ try {
     Assert-TestCondition (-not (Test-Path (Join-Path $homeDir '.codex/skills/alpha'))) 'dry run installs nothing'
     Assert-TestCondition (-not (Test-Path (Join-Path $homeDir 'state'))) 'dry run writes no state'
 
+    Write-Host '[combined history mode requires a parent receipt id]'
+    $guardHome = Join-Path $work 'guard-home'
+    $guard = Invoke-Deploy $repo $guardHome @('-Apply', '-HistoryMode', 'combined')
+    Assert-TestCondition ($guard.Code -ne 0 -and $guard.Out -match 'requires -HistoryId') 'combined history mode rejects an orphan receipt'
+    Assert-TestCondition (-not (Test-Path (Join-Path $guardHome 'state'))) 'history guard fails before writing state'
+
     Write-Host '[file preview explains changes without printing contents]'
     $previewRepo = Join-Path $work 'preview-repo'
     $previewHome = Join-Path $work 'preview-home'
@@ -138,6 +144,13 @@ try {
     Assert-TestCondition ((Get-Content -Raw (Join-Path $homeDir '.codex/skills/hand-made/SKILL.md')) -eq 'mine') 'unknown live skill untouched'
     $state = Get-Content -Raw (Join-Path $homeDir 'state/deployed-skills.json') | ConvertFrom-Json
     Assert-TestCondition ((@($state.Codex) -join ',') -eq 'alpha,beta') 'state records the deployed set'
+    $historyFiles = @(Get-ChildItem -LiteralPath (Join-Path $homeDir 'state/history') -Filter '*.json' -File)
+    Assert-TestCondition ($historyFiles.Count -eq 1) 'first apply writes exactly one deployment receipt'
+    $historyText = Get-Content -Raw -LiteralPath $historyFiles[0].FullName
+    $history = $historyText | ConvertFrom-Json
+    Assert-TestCondition ($history.SchemaVersion -eq 1 -and $history.Mode -eq 'skills' -and $history.Status -eq 'success' -and $history.Environment -eq 'test') 'receipt records schema, mode, status and environment'
+    Assert-TestCondition ($history.Skills.Status -eq 'success' -and $history.Skills.Summary.install -eq 2 -and $history.Skills.BackupRelative -match '^skill-backups/') 'receipt records skill result, counts and relative backup'
+    Assert-TestCondition ($historyText -notmatch [regex]::Escape($homeDir)) 'receipt JSON contains no absolute home path'
 
     Write-Host '[state write failure preserves existing state]'
     $writeFailureHome = Join-Path $work 'state-write-failure-home'
@@ -167,6 +180,11 @@ catch { Write-Error $_ -ErrorAction Continue; exit 1 }
     Assert-TestCondition ((Get-FileHash -LiteralPath $writeFailureState).Hash -eq $oldWriteHash) 'partial state write leaves previous state unchanged'
     Assert-TestCondition (Test-Path (Join-Path $writeFailureHome '.codex/skills/alpha/SKILL.md')) 'completed skill installs remain after state write failure'
     Assert-TestCondition ($r.Out -match 'Live changes may already have occurred' -and @(Get-ChildItem -LiteralPath (Split-Path -Parent $writeFailureState) -Filter 'deployed-skills.*.tmp').Count -eq 0) 'failure warns about live changes and removes its temporary state'
+    $failureHistoryFile = Get-ChildItem -LiteralPath (Join-Path $writeFailureHome 'state/history') -Filter '*.json' -File | Sort-Object Name -Descending | Select-Object -First 1
+    $failureHistoryText = Get-Content -Raw -LiteralPath $failureHistoryFile.FullName
+    $failureHistory = $failureHistoryText | ConvertFrom-Json
+    Assert-TestCondition ($failureHistory.Status -eq 'partial' -and $failureHistory.Skills.Status -eq 'failed' -and $failureHistory.Error -match 'injected partial state write failure') 'failed state write updates the receipt as partial'
+    Assert-TestCondition ($failureHistoryText -notmatch [regex]::Escape($writeFailureHome)) 'failure receipt contains no absolute home path'
 
     Write-Host '[blocked state replacement preserves existing state]'
     $replacementLock = [IO.File]::Open($writeFailureState, 'Open', 'Read', 'Read')

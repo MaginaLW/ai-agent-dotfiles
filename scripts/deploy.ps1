@@ -29,6 +29,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
+. (Join-Path $PSScriptRoot 'repo-common.ps1')
+. (Join-Path $PSScriptRoot 'deploy-history-common.ps1')
 $pwshCommands = @(Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue)
 if ($pwshCommands.Count -eq 0) { throw 'PowerShell 7 executable (pwsh) is not available on PATH.' }
 $pwshPath = $pwshCommands[0].Source
@@ -51,6 +53,61 @@ if ($Apply) {
     }
     catch { throw "Preflight failed; no live skills, config or deploy state written. $($_.Exception.Message)" }
     Write-Host 'Preflight passed. Runtime writes can still fail; the two stages are not atomic.' -ForegroundColor Cyan
+
+    $combinedHistoryId = New-DeployHistoryId
+    $configBackupLabel = $null
+    if (-not [string]::IsNullOrWhiteSpace($BackupRoot)) {
+        try {
+            $configBackupRelative = [IO.Path]::GetRelativePath($HomeRoot, $BackupRoot)
+            $configBackupLabel = if ($configBackupRelative.StartsWith('..')) { '<external>' } else { '~/' + $configBackupRelative.Replace('\', '/') }
+        }
+        catch {
+            $configBackupLabel = '<external>'
+        }
+    }
+    function Update-CombinedDeployReceipt {
+        param([string] $Status, [string] $ConfigStatus, [string] $ErrorText)
+        try {
+            $safeError = ConvertTo-DeployHistorySafeText -Text $ErrorText -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+            $null = Update-DeployHistoryRecord -StateRoot $StateRoot -ReceiptId $combinedHistoryId -Patch ([ordered]@{
+                Status     = $Status
+                FinishedAt = Get-DeployHistoryTimestamp
+                Config     = [ordered]@{
+                    Status     = $ConfigStatus
+                    BackupRoot = $configBackupLabel
+                    Error      = $safeError
+                }
+                Error      = $safeError
+            })
+        }
+        catch {
+            $safeHistoryError = ConvertTo-DeployHistorySafeText -Text $_.Exception.Message -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+            Write-Warning "Deployment history receipt could not be updated: $safeHistoryError"
+        }
+    }
+    try {
+        $null = Write-DeployHistoryRecord -StateRoot $StateRoot -Record ([ordered]@{
+            SchemaVersion       = 1
+            ReceiptId           = $combinedHistoryId
+            Mode                = 'combined'
+            Status              = 'running'
+            StartedAt           = Get-DeployHistoryTimestamp
+            FinishedAt          = $null
+            RepoHead            = Get-DeployRepoHead -RepoRoot $RepoRoot
+            Environment         = [string] $Environment
+            PreviousEnvironment = $null
+            LiveRoot            = $null
+            Skills              = [ordered]@{ Status = 'pending'; Summary = $null; Items = @(); BackupRelative = $null; Error = $null }
+            Config              = [ordered]@{ Status = 'pending'; BackupRoot = $configBackupLabel; Error = $null }
+            Error               = $null
+        })
+    }
+    catch {
+        $safeHistoryError = ConvertTo-DeployHistorySafeText -Text $_.Exception.Message -RepoRoot $RepoRoot -HomeRoot $HomeRoot -StateRoot $StateRoot
+        Write-Warning "Deployment history receipt could not be written: $safeHistoryError"
+    }
+
+    $skillArgs += @('-HistoryId', $combinedHistoryId, '-HistoryMode', 'combined')
     $skillArgs += '-Apply'
     if (-not $SkipBuild) {
         $skillArgs += '-SkipBuild'
@@ -63,15 +120,20 @@ try {
 }
 catch {
     if ($Apply) {
+        Update-CombinedDeployReceipt -Status 'failed' -ConfigStatus 'skipped' -ErrorText $_.Exception.Message
         throw "Skills Apply failed before the config stage. Check live skills, deployment state and backups before retrying. $($_.Exception.Message)"
     }
     throw "Skills preview failed before the config preview. No live skills, config or deploy state written. $($_.Exception.Message)"
 }
 try {
     Invoke-DeployStage -Name 'config' -ScriptName 'config-pull.ps1' -Arguments $configArgs
+    if ($Apply) {
+        Update-CombinedDeployReceipt -Status 'success' -ConfigStatus 'success' -ErrorText $null
+    }
 }
 catch {
     if ($Apply) {
+        Update-CombinedDeployReceipt -Status 'partial' -ConfigStatus 'failed' -ErrorText $_.Exception.Message
         throw "Skills stage completed; config stage failed. Check the config error and backups before retrying. $($_.Exception.Message)"
     }
     throw "Skills preview completed; config preview failed. No live skills, config or deploy state written. $($_.Exception.Message)"

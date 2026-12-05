@@ -361,6 +361,90 @@ def collect_status_doc(repo_root: Path, sanitizer: PathSanitizer) -> dict[str, A
     }
 
 
+DEPLOY_HISTORY_MAX_BYTES = 256 * 1024
+
+
+def collect_deploy_history(
+    state_root: Path | None,
+    sanitizer: PathSanitizer,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Read sanitized deployment receipts from <StateRoot>/history (read-only)."""
+    result: dict[str, Any] = {
+        "available": True,
+        "reason": None,
+        "generated_at": utc_now_iso(),
+        "count": 0,
+        "invalid_count": 0,
+        "receipts": [],
+    }
+    if state_root is None:
+        result["available"] = False
+        result["reason"] = "state-root-unavailable"
+        return result
+    state_root = Path(os.path.abspath(os.path.normpath(os.fspath(state_root))))
+    if state_root.exists() and not state_root.is_dir():
+        result["available"] = False
+        result["reason"] = "state-root-not-directory"
+        return result
+    if is_reparse_or_symlink(state_root):
+        result["available"] = False
+        result["reason"] = "history-unavailable"
+        return result
+
+    history_dir = state_root / "history"
+    if history_dir.exists() and not history_dir.is_dir():
+        result["available"] = False
+        result["reason"] = "history-path-is-file"
+        return result
+    if is_reparse_or_symlink(history_dir):
+        result["available"] = False
+        result["reason"] = "history-unavailable"
+        return result
+    if not history_dir.is_dir():
+        return result
+
+    limit = max(1, min(100, int(limit)))
+    receipts: list[dict[str, Any]] = []
+    for path in sorted(history_dir.glob("*.json"), key=lambda p: p.name, reverse=True):
+        if is_reparse_or_symlink(path) or not path.is_file():
+            result["invalid_count"] += 1
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", path.stem):
+            result["invalid_count"] += 1
+            continue
+        try:
+            if path.stat().st_size > DEPLOY_HISTORY_MAX_BYTES:
+                result["invalid_count"] += 1
+                continue
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            result["invalid_count"] += 1
+            continue
+        if not isinstance(raw, dict):
+            result["invalid_count"] += 1
+            continue
+        if (
+            raw.get("SchemaVersion") != 1
+            or raw.get("ReceiptId") != path.stem
+            or raw.get("Mode") not in ("skills", "combined")
+            or raw.get("Status") not in ("running", "success", "partial", "failed")
+            or not isinstance(raw.get("StartedAt"), str)
+            or not raw.get("StartedAt")
+        ):
+            result["invalid_count"] += 1
+            continue
+        receipts.append(sanitizer.sanitize_value(raw))
+
+    receipts.sort(
+        key=lambda item: (str(item.get("StartedAt", "")), str(item.get("ReceiptId", ""))),
+        reverse=True,
+    )
+    result["count"] = len(receipts)
+    result["receipts"] = receipts[:limit]
+    return result
+
+
 def _stat_token(path: Path) -> tuple[int, int] | None:
     if is_reparse_or_symlink(path):
         return (-1, -1)
