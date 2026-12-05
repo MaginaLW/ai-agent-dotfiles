@@ -836,7 +836,16 @@ def publish(args):
             if args.kind in ("approve", "changes"):
                 if (task["reviewer"] != actor or task["status"] != "submitted"
                         or task["version"] != fields["version"] or task["submissionId"] != args.submission):
-                    raise ValueError("review must address the current submission, artifact and assigned reviewer")
+                    msg = "review must address the current submission, artifact and assigned reviewer"
+                    if (task["reviewer"] == actor and task["status"] == "submitted"
+                            and task["submissionId"] == args.submission
+                            and task["version"] != fields["version"]):
+                        expected_short = (task["version"] or "")[:12]
+                        msg += (
+                            f" (--artifact SHA-256 mismatch: pass the submitted deliverable/receipt "
+                            f"matching {expected_short}, not a separate review report)"
+                        )
+                    raise ValueError(msg)
             if args.kind == "release":
                 required = "approved" if task["reviewer"] else "submitted"
                 if (task["status"] != required or coordination.blocking_alerts(task["alerts"])
@@ -1177,6 +1186,79 @@ def workspace_audit(args):
     }
 
 
+def _matches_expected_digest(candidate, expected_version):
+    if not coordination._is_regular_file_no_symlink(candidate):
+        return False
+    try:
+        return digest(candidate).lower() == expected_version
+    except (OSError, ValueError):
+        return False
+
+
+def _resolve_submitted_artifact(manifest, board_task, task_id, receipt_dir):
+    expected_version = (board_task.get("version") or "").lower() if board_task else ""
+    default_receipts_dir = _normalize_abs(manifest.path).parent / "receipts"
+    receipt_dir_abs = _normalize_abs(receipt_dir) if receipt_dir is not None else None
+    owner_dir = (
+        _normalize_abs(manifest.actors[board_task["owner"]])
+        if board_task and board_task.get("owner") in manifest.actors
+        else None
+    )
+
+    if not expected_version:
+        reviewer_dir = (
+            _normalize_abs(manifest.actors[board_task["reviewer"]])
+            if board_task and board_task.get("reviewer") in manifest.actors
+            else None
+        )
+        if receipt_dir_abs is not None and (
+            reviewer_dir is None or not coordination._same_path(receipt_dir_abs, reviewer_dir)
+        ):
+            return str(receipt_dir_abs / f"{task_id}.json")
+        return str(default_receipts_dir / f"{task_id}.json")
+
+    search_dirs = []
+    seen_dirs = set()
+    for d in (receipt_dir_abs, default_receipts_dir, owner_dir):
+        if d is None:
+            continue
+        dir_key = os.path.normcase(os.fspath(d))
+        if dir_key not in seen_dirs:
+            seen_dirs.add(dir_key)
+            search_dirs.append(d)
+
+    checked_files = set()
+    for d in search_dirs:
+        cand = _normalize_abs(d / f"{task_id}.json")
+        file_key = os.path.normcase(os.fspath(cand))
+        if file_key in checked_files:
+            continue
+        checked_files.add(file_key)
+        if _matches_expected_digest(cand, expected_version):
+            return str(cand)
+
+    for d in search_dirs:
+        if not coordination._is_directory_no_symlink(d):
+            continue
+        try:
+            entries = sorted(d.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in entries:
+            lower_name = entry.name.lower()
+            if not lower_name.endswith(".json") or lower_name.startswith("mail-"):
+                continue
+            cand = _normalize_abs(entry)
+            file_key = os.path.normcase(os.fspath(cand))
+            if file_key in checked_files:
+                continue
+            checked_files.add(file_key)
+            if _matches_expected_digest(cand, expected_version):
+                return str(cand)
+
+    return "<SUBMITTED_ARTIFACT>"
+
+
 def generate_brief(args):
     manifest = coordination.load_manifest(args.manifest)
     state = coordination.derive_state(manifest)
@@ -1185,6 +1267,7 @@ def generate_brief(args):
         raise ValueError("plan and board run names differ")
     rows = _evaluate_plan_state(plan_info, state)
     existing_tasks = {t["id"]: t for t in state["tasks"]}
+    existing_ids = {e["id"] for e in state["events"]}
 
     if args.task:
         if args.task not in plan_info["tasks"]:
@@ -1205,11 +1288,13 @@ def generate_brief(args):
     manifest_abs = _normalize_abs(manifest.path)
     plan_abs = _normalize_abs(args.plan)
     root_abs = _normalize_abs(args.root) if args.root else _normalize_abs(Path.cwd())
-    receipt_dir = _normalize_abs(args.receipt_dir) if args.receipt_dir else (manifest_abs.parent / "receipts")
+    cli_receipt_dir = _normalize_abs(args.receipt_dir) if args.receipt_dir else None
+    receipt_dir = cli_receipt_dir if cli_receipt_dir is not None else (manifest_abs.parent / "receipts")
     contracts_abs = _normalize_abs(args.contracts) if args.contracts else None
     hygiene = (
         "AGENTS.md is already in context -- do not re-read it; "
         "do not read swarm SKILL/docs or poll empty member_mailbox.py inbox on native-messaging hosts; "
+        "on Windows keep default PowerShell (never pass shell='bash'); "
         "read files in targeted slices, never raw-dump huge files or >32KB command lines."
     )
 
@@ -1231,7 +1316,14 @@ def generate_brief(args):
         if args.role == "implementer":
             actor_name = board_task["owner"] if board_task else tid
             workdir = str(manifest.actors[actor_name]) if actor_name in manifest.actors else "<outbox>"
-            key_hint = f"{tid}-v2" if (board_task and board_task.get("submissionId")) else f"{tid}-v1"
+            submit_count = sum(
+                1 for e in state["events"]
+                if e["task"] == tid and e["type"] == "submit"
+            )
+            n = submit_count + 1
+            while f"{actor_name}/submit/{tid}-v{n}" in existing_ids:
+                n += 1
+            key_hint = f"{tid}-v{n}"
             files_arg = " ".join(f'"{f}"' for f in files_list) if files_list else '"<FILE>"'
             cmd_parts = [
                 f'python -B "{run_py}" publish --manifest "{manifest_abs}" submit',
@@ -1259,15 +1351,26 @@ def generate_brief(args):
             actor_name = (board_task["reviewer"] if board_task and board_task.get("reviewer") else "<reviewer>")
             workdir = str(manifest.actors[actor_name]) if actor_name in manifest.actors else "<outbox>"
             submission_id = (board_task.get("submissionId") if board_task else None) or "<SUBMISSION_ID>"
+            expected_version = (board_task.get("version") if board_task else None) or "<none>"
+            artifact_display = _resolve_submitted_artifact(manifest, board_task, tid, cli_receipt_dir)
+            review_count = sum(
+                1 for e in state["events"]
+                if e["task"] == tid and e["type"] in ("approve", "changes")
+            )
+            n = review_count + 1
+            while (f"{actor_name}/approve/{tid}-r{n}" in existing_ids
+                   or f"{actor_name}/changes/{tid}-r{n}" in existing_ids):
+                n += 1
+            rev_key_hint = f"{tid}-r{n}"
             approve_cmd = (
                 f'python -B "{run_py}" publish --manifest "{manifest_abs}" approve '
-                f'--task "{tid}" --id "{tid}-r1" --submission "{submission_id}" '
-                f'--artifact "{receipt_abs}" --text "<verdict + check evidence>"'
+                f'--task "{tid}" --id "{rev_key_hint}" --submission "{submission_id}" '
+                f'--artifact "{artifact_display}" --text "<verdict + check evidence>"'
             )
             changes_cmd = (
                 f'python -B "{run_py}" publish --manifest "{manifest_abs}" changes '
-                f'--task "{tid}" --id "{tid}-r1" --submission "{submission_id}" '
-                f'--artifact "{receipt_abs}" --text "<failed check + requested fix>"'
+                f'--task "{tid}" --id "{rev_key_hint}" --submission "{submission_id}" '
+                f'--artifact "{artifact_display}" --text "<failed check + requested fix>"'
             )
             command_str = f"{approve_cmd}\n{changes_cmd}"
             lines = [
@@ -1276,18 +1379,19 @@ def generate_brief(args):
                 f"Files: {files_line}",
                 f"Verify: {spec['verify']}",
                 f"Inputs: {inputs_line}",
-                f"Submission: {submission_id} | Receipt: {receipt_abs}",
+                f"Submission: {submission_id} | Version: {expected_version} | Submitted artifact (--artifact): {artifact_display}",
             ]
             if contracts_abs is not None:
                 lines.append(f"Contracts: {contracts_abs}")
             lines.extend([
+                "Review artifact note: pass the submitted artifact/receipt above to --artifact (must match Version SHA-256); do not pass a separate review report JSON to --artifact, and keep temporary probe scripts outside your outbox.",
                 "Review commands (run from workdir):",
                 approve_cmd,
                 changes_cmd,
                 f"Hygiene: {hygiene}",
             ])
 
-        briefs.append({
+        entry = {
             "task": tid,
             "actor": actor_name,
             "workdir": workdir,
@@ -1297,7 +1401,11 @@ def generate_brief(args):
             "command": command_str,
             "contracts": str(contracts_abs) if contracts_abs is not None else None,
             "text": "\n".join(lines),
-        })
+        }
+        if args.role == "reviewer":
+            entry["version"] = board_task.get("version") if board_task else None
+            entry["submittedArtifact"] = artifact_display
+        briefs.append(entry)
 
     if args.format == "text":
         if not briefs:

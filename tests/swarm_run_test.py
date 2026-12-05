@@ -768,6 +768,7 @@ class WorkflowExtensionsCLI(unittest.TestCase):
         self.assertIn(down_sub["id"], rev_text)
         self.assertIn("approve", rev_text)
         self.assertIn("changes", rev_text)
+        self.assertTrue(rev_text.isascii())
 
         # Default status vs --compact status.
         default_st = self.cli(self.root, "status", "--manifest", str(self.manifest))
@@ -842,6 +843,141 @@ class WorkflowExtensionsCLI(unittest.TestCase):
             st_live_path = run_mod.board_status(ns_path)
         self.assertEqual(st_live_path["server"]["plan"], str(plan_path))
         self.assertEqual(st_live_path["progress"], {"released": 1, "total": 2})
+
+    def test_reviewer_brief_resolves_submitted_artifact_and_fallback(self):
+        (self.repo / "work.py").write_text("v1\n", encoding="utf-8")
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "tasks": [
+                {"id": "t1", "files_modified": ["work.py"], "verify": "check work", "requires_review": True},
+            ],
+        }), encoding="utf-8")
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "t1", "--id", "t1-a", "--to", "A", "--reviewer", "B")
+
+        reviewer_outbox = self.board / "members" / "B"
+        owner_outbox = self.board / "members" / "A"
+        default_receipts = self.board / "receipts"
+
+        # Before submission, --receipt-dir pointing to reviewer outbox must fall back to run/receipts/<task>.json.
+        pre_json = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--task", "t1", "--role", "reviewer", "--receipt-dir", str(reviewer_outbox), "--format", "json",
+        )
+        self.assertEqual(pre_json["briefs"][0]["submittedArtifact"], str(default_receipts / "t1.json"))
+        self.assertIsNone(pre_json["briefs"][0]["version"])
+
+        outside_dir = self.root / "outside"
+        outside_dir.mkdir()
+        outside_receipt = outside_dir / "custom-receipt.json"
+        sub = self.cli(
+            owner_outbox, "publish", "submit", "--manifest", str(self.manifest),
+            "--task", "t1", "--id", "t1-v1", "--files", "work.py", "--root", str(self.repo),
+            "--receipt-out", str(outside_receipt), "--text", "submitted outside",
+        )
+
+        # Outside searched dirs and --receipt-dir omitted -> "<SUBMITTED_ARTIFACT>" (never reviewer outbox).
+        omitted_json = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--ready", "--role", "reviewer", "--format", "json",
+        )
+        omitted_brief = omitted_json["briefs"][0]
+        self.assertEqual(omitted_brief["submittedArtifact"], "<SUBMITTED_ARTIFACT>")
+        self.assertEqual(omitted_brief["version"], sub["version"])
+        self.assertIn('Submitted artifact (--artifact): <SUBMITTED_ARTIFACT>', omitted_brief["text"])
+        self.assertIn("Review artifact note: pass the submitted artifact/receipt above to --artifact", omitted_brief["text"])
+        self.assertNotIn(str(reviewer_outbox / "t1.json"), omitted_brief["text"])
+        self.assertTrue(omitted_brief["text"].isascii())
+
+        # --receipt-dir pointing to outside_dir locates custom-receipt.json by SHA-256 scan.
+        found_outside = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--ready", "--role", "reviewer", "--receipt-dir", str(outside_dir), "--format", "json",
+        )
+        self.assertEqual(found_outside["briefs"][0]["submittedArtifact"], str(outside_receipt))
+
+        # Place matching receipt in owner outbox and a mismatched file in reviewer outbox.
+        receipt_bytes = outside_receipt.read_bytes()
+        (reviewer_outbox / "t1.json").write_text('{"wrong": true}', encoding="utf-8")
+        owner_receipt = owner_outbox / "t1.json"
+        owner_receipt.write_bytes(receipt_bytes)
+
+        owner_resolved = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--ready", "--role", "reviewer", "--receipt-dir", str(reviewer_outbox), "--format", "json",
+        )
+        self.assertEqual(owner_resolved["briefs"][0]["submittedArtifact"], str(owner_receipt))
+
+        # run/receipts/<task>.json takes priority over owner outbox even when --receipt-dir is reviewer outbox.
+        default_receipts.mkdir(exist_ok=True)
+        run_receipt = default_receipts / "t1.json"
+        run_receipt.write_bytes(receipt_bytes)
+
+        run_resolved = self.cli(
+            self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+            "--ready", "--role", "reviewer", "--receipt-dir", str(reviewer_outbox), "--format", "json",
+        )
+        self.assertEqual(run_resolved["briefs"][0]["submittedArtifact"], str(run_receipt))
+
+    def test_brief_key_hints_increment_and_artifact_mismatch_hint(self):
+        work_file = self.repo / "work.py"
+        work_file.write_text("v1\n", encoding="utf-8")
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps({
+            "run": "ext",
+            "tasks": [
+                {"id": "t1", "files_modified": ["work.py"], "verify": "check work", "requires_review": True},
+            ],
+        }), encoding="utf-8")
+        self.cli(self.board / "members" / "Lead", "publish", "assign", "--manifest", str(self.manifest),
+                 "--task", "t1", "--id", "t1-a", "--to", "A", "--reviewer", "B")
+
+        receipt_path = self.board / "receipts" / "t1.json"
+        receipt_path.parent.mkdir(exist_ok=True)
+        review_report = self.root / "review-report.json"
+        review_report.write_text('{"verdict": "changes"}', encoding="utf-8")
+
+        for round_idx in (1, 2, 3):
+            work_file.write_text(f"v{round_idx}\n", encoding="utf-8")
+            imp_text = self.cli(
+                self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+                "--task", "t1", "--role", "implementer", "--root", str(self.repo), "--format", "text", raw=True,
+            )
+            self.assertIn(f'--id "t1-v{round_idx}"', imp_text)
+            self.assertIn("on Windows keep default PowerShell (never pass shell='bash')", imp_text)
+            self.assertTrue(imp_text.isascii())
+
+            sub = self.cli(
+                self.board / "members" / "A", "publish", "submit", "--manifest", str(self.manifest),
+                "--task", "t1", "--id", f"t1-v{round_idx}", "--files", "work.py",
+                "--root", str(self.repo), "--receipt-out", str(receipt_path), "--text", f"round {round_idx}",
+            )
+
+            rev_text = self.cli(
+                self.root, "brief", "--manifest", str(self.manifest), "--plan", str(plan_path),
+                "--ready", "--role", "reviewer", "--format", "text", raw=True,
+            )
+            self.assertIn(f'--id "t1-r{round_idx}"', rev_text)
+            self.assertIn(f'--artifact "{receipt_path}"', rev_text)
+            self.assertIn("on Windows keep default PowerShell (never pass shell='bash')", rev_text)
+            self.assertTrue(rev_text.isascii())
+
+            if round_idx == 1:
+                err = self.cli(
+                    self.board / "members" / "B", "publish", "changes", "--manifest", str(self.manifest),
+                    "--task", "t1", "--id", "t1-r1", "--submission", sub["id"],
+                    "--artifact", str(review_report), "--text", "wrong artifact", ok=False,
+                )
+                self.assertIn("review must address the current submission, artifact and assigned reviewer", err)
+                self.assertIn("--artifact SHA-256 mismatch", err)
+
+            if round_idx < 3:
+                self.cli(
+                    self.board / "members" / "B", "publish", "changes", "--manifest", str(self.manifest),
+                    "--task", "t1", "--id", f"t1-r{round_idx}", "--submission", sub["id"],
+                    "--artifact", str(receipt_path), "--text", f"fix {round_idx}",
+                )
 
 
 if __name__ == "__main__":
